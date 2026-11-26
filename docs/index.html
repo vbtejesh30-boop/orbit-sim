@@ -840,12 +840,20 @@ function groundPoint(pr, psi, radius, th) {
   });
 }
 
+/**
+ * Draws the planet. Returns which path it took, so a test can assert the choice.
+ *
+ * The sampled-arc path only makes sense for the rotated flight camera: it closes
+ * its polygon off the bottom of the screen, which is only "underground" when
+ * local vertical points up the screen. On the unrotated map that drew a wedge,
+ * so the map always uses the circle.
+ */
 function drawGround(cam, pr) {
   const r = len(ship.pos);
   const Rp = WORLD.radius;
   const rPx = Rp / cam.mpp;
 
-  if (rPx < SAFE_RADIUS_PX) {
+  if (!cam.rotated || rPx < SAFE_RADIUS_PX) {
     const o = pr.point({ x: 0, y: 0 });
     const atmPx = (Rp + WORLD.atmosphereTop) / cam.mpp;
     const grad = ctx.createRadialGradient(o.x, o.y, rPx, o.x, o.y, atmPx);
@@ -871,7 +879,7 @@ function drawGround(cam, pr) {
       ctx.lineTo(o.x + Math.cos(a) * Rp / cam.mpp, o.y + Math.sin(a) * Rp / cam.mpp);
     }
     ctx.stroke();
-    return;
+    return 'circle';
   }
 
   // Close in: sample only the arc of surface that can actually be on screen.
@@ -916,6 +924,7 @@ function drawGround(cam, pr) {
     ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
   }
   ctx.stroke();
+  return 'arc';
 }
 
 function drawPad(cam, pr) {

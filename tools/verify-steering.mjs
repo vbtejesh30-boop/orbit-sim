@@ -118,6 +118,24 @@ console.log(motionOk
   ? '\n  the ground moves the correct way at every position\n'
   : '\n  GROUND MOVES THE WRONG WAY: the world is drawn mirrored\n');
 
-ok = ok && motionOk;
-console.log(ok ? '  steering and world motion both correct\n' : '  FAILED\n');
+// --- Is the right ground path used for each view? -------------------------
+const views = vm.runInContext(
+  fs.readFileSync(new URL('./verify-view-probe.js', import.meta.url), 'utf8'),
+  context,
+);
+console.log('\nGROUND PATH BY VIEW');
+let viewOk = true;
+for (const v of views) {
+  viewOk = viewOk && v.ok;
+  const label = v.view === 'map'
+    ? `map, zoom ${v.zoom}`
+    : `flight, ${v.alt} m, zoom ${v.zoom}`;
+  console.log(`  ${label.padEnd(26)} planet ${String(v.planetPx).padStart(8)} px  ${v.used.padEnd(7)} ${v.ok ? 'ok' : 'WRONG'}`);
+}
+console.log(viewOk
+  ? '\n  each view uses a ground path that suits it\n'
+  : '\n  WRONG GROUND PATH: the map will draw a wedge\n');
+
+ok = ok && motionOk && viewOk;
+console.log(ok ? '  steering, world motion and ground paths all correct\n' : '  FAILED\n');
 process.exitCode = ok ? 0 : 1;
