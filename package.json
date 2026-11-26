@@ -1,0 +1,23 @@
+{
+  "name": "orbit-sim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A 2D orbital mechanics game that teaches rocket design by making you fly it.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types tests/physics.test.ts",
+    "verify:size": "node tools/verify-size.mjs",
+    "verify:steering": "node tools/verify-steering.mjs",
+    "verify:flight": "node tools/verify-page.mjs",
+    "verify:render": "node tools/verify-render.mjs",
+    "verify": "npm run test && npm run verify:size && npm run verify:steering && npm run verify:flight && npm run verify:render",
+    "report:scales": "node --experimental-strip-types tools/scales.ts",
+    "report:staging": "node --experimental-strip-types tools/staging-threshold.ts",
+    "report:economics": "node --experimental-strip-types tools/economics.ts",
+    "report:ssto": "node --experimental-strip-types tools/ssto-limit.ts",
+    "report:aerospike": "node --experimental-strip-types tools/aerospike-mission.ts"
+  }
+}

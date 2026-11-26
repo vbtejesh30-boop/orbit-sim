@@ -1,0 +1,93 @@
+/**
+ * Steering must agree with the drawing. The flight camera rotates the world, so
+ * it is easy for the thrust vector and the rendered rocket to disagree about
+ * which way is right, which is exactly what inverted the controls.
+ */
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const html = fs.readFileSync(new URL('../docs/index.html', import.meta.url), 'utf8');
+const code = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const noop = () => {};
+const ctxStub = new Proxy({
+  createRadialGradient: () => ({ addColorStop: noop }),
+  createLinearGradient: () => ({ addColorStop: noop }),
+}, { get: (t, k) => (k in t ? t[k] : noop), set: () => true });
+const elementStub = () => ({
+  textContent: '', innerHTML: '', style: {},
+  classList: { add: noop, remove: noop, toggle: noop },
+  querySelector: () => elementStub(), addEventListener: noop,
+  setPointerCapture: noop, getAttribute: () => null,
+  clientWidth: 1200, clientHeight: 800, getContext: () => ctxStub,
+  width: 0, height: 0,
+});
+const sandbox = {
+  document: { getElementById: () => elementStub() },
+  window: { devicePixelRatio: 1, innerWidth: 1200, innerHeight: 800 },
+  addEventListener: noop, requestAnimationFrame: noop,
+  performance: { now: () => 0 }, console, Math,
+};
+sandbox.globalThis = sandbox;
+const context = vm.createContext(sandbox);
+new vm.Script(code, { filename: 'demo-inline.js' }).runInContext(context);
+
+const result = vm.runInContext(`
+(() => {
+  const out = [];
+  // Test from several points around the planet: the camera rotation differs at
+  // each, so a sign error shows up at some angles and not others.
+  for (const deg of [0, 45, 90, 180, 270, 315]) {
+    const a = deg * Math.PI / 180;
+    reset();
+    ship.pos = { x: Math.cos(a) * (WORLD.radius + 20000), y: Math.sin(a) * (WORLD.radius + 20000) };
+    ship.vel = { x: 0, y: 0 };
+
+    const probe = (heading) => {
+      ship.heading = heading;
+      const cam = camera();
+      const pr = makeProjector(cam);
+      const t = pr.dir(thrustDirection());
+      return { screenX: t.x, screenY: t.y };
+    };
+
+    const up = probe(0);
+    const right = probe(0.6);     // tipped the way D tips it
+    const left = probe(-0.6);     // tipped the way A tips it
+    out.push({
+      deg,
+      upPointsUp: up.screenY < -0.95,
+      rightGoesRight: right.screenX > 0.3,
+      leftGoesLeft: left.screenX < -0.3,
+    });
+  }
+
+  // And confirm the keys move heading in the directions those probes assume.
+  reset();
+  const h0 = ship.heading;
+  keys.add('d'); readInput(0.1); keys.delete('d');
+  const afterD = ship.heading;
+  keys.add('a'); readInput(0.2); keys.delete('a');
+  const afterA = ship.heading;
+  return { out, dIncreases: afterD > h0, aDecreases: afterA < afterD };
+})()
+`, context);
+
+console.log('\nSTEERING AGREEMENT');
+console.log('  position   up is up   D tips right   A tips left');
+console.log('  ' + '-'.repeat(52));
+let ok = true;
+for (const r of result.out) {
+  const pass = r.upPointsUp && r.rightGoesRight && r.leftGoesLeft;
+  ok = ok && pass;
+  console.log(
+    `  ${String(r.deg).padStart(3)}deg` +
+    `${(r.upPointsUp ? 'yes' : 'NO').padStart(11)}` +
+    `${(r.rightGoesRight ? 'yes' : 'NO').padStart(15)}` +
+    `${(r.leftGoesLeft ? 'yes' : 'NO').padStart(14)}`,
+  );
+}
+console.log(`\n  D increases heading: ${result.dIncreases ? 'yes' : 'NO'}`);
+console.log(`  A decreases heading: ${result.aDecreases ? 'yes' : 'NO'}`);
+ok = ok && result.dIncreases && result.aDecreases;
+console.log(ok ? '\n  steering matches the drawing at every position\n' : '\n  STEERING INVERTED\n');
+process.exitCode = ok ? 0 : 1;

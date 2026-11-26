@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Test Kit</title>
+<style>
+  :root {
+    --bg: #05070f;
+    --panel: rgba(9, 15, 28, 0.78);
+    --line: rgba(120, 160, 210, 0.2);
+    --ink: #dce6f5;
+    --dim: #7e8fa8;
+    --cyan: #5fd3e0;
+    --amber: #f0b558;
+    --green: #6fd98a;
+    --red: #ef6d6d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    width: 100%; height: 100%; min-height: 100vh;
+    background: var(--bg); color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* Fixed rather than absolute, with explicit extents: an embedded viewport can
+     report a zero-height body, which left the canvas measuring a few pixels. */
+  canvas {
+    display: block; position: fixed;
+    left: 0; top: 0; width: 100%; height: 100%;
+    touch-action: none;          /* pinch and drag are handled in script */
+  }
+
+  .hud {
+    position: absolute; pointer-events: none;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 8px 10px;
+    backdrop-filter: blur(7px);
+    font-size: 12px;
+  }
+  /* Panels are pinned to the corners and kept narrow so the middle stays clear. */
+  #left  { top: 10px; left: 10px;  width: 168px; }
+  #right { top: 10px; right: 10px; width: 160px; }
+  #bar {
+    bottom: 10px; left: 50%; transform: translateX(-50%);
+    display: flex; flex-wrap: wrap; gap: 4px 12px;
+    justify-content: center; max-width: calc(100vw - 20px);
+  }
+
+  .row {
+    display: flex; justify-content: space-between; align-items: baseline;
+    gap: 10px; padding: 1px 0;
+    font-variant-numeric: tabular-nums; line-height: 1.35;
+  }
+  .k { color: var(--dim); font-size: 10px; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
+  .v { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }
+  .title {
+    color: var(--cyan); font-size: 9px; letter-spacing: .13em;
+    text-transform: uppercase; margin-bottom: 5px;
+    border-bottom: 1px solid var(--line); padding-bottom: 4px;
+  }
+  .sep { height: 1px; background: var(--line); margin: 6px 0 5px; }
+  .bar2 { height: 4px; border-radius: 2px; background: rgba(255,255,255,.08); overflow: hidden; margin: 2px 0 5px; }
+  .fill { height: 100%; width: 0%; border-radius: 2px; }
+  .key {
+    display: inline-block; min-width: 16px; text-align: center;
+    padding: 0 4px; margin-right: 4px;
+    border: 1px solid var(--line); border-radius: 3px;
+    font-family: ui-monospace, Menlo, monospace; font-size: 10px;
+  }
+  #bar span.hint { color: var(--dim); font-size: 11px; white-space: nowrap; }
+
+  #viewctl {
+    position: absolute; right: 10px; top: 190px;
+    display: flex; flex-direction: column; gap: 5px;
+    z-index: 5;
+  }
+  #viewctl button {
+    width: 34px; height: 28px; padding: 0;
+    background: rgba(9, 15, 28, 0.78);
+    border: 1px solid var(--line); border-radius: 7px;
+    color: var(--ink); font-family: inherit; font-size: 12px;
+    cursor: pointer; backdrop-filter: blur(7px);
+    -webkit-user-select: none; user-select: none;
+  }
+  #viewctl button:hover { background: rgba(28, 44, 72, 0.9); border-color: rgba(95,211,224,.4); }
+  #viewctl button:active { background: rgba(95, 211, 224, 0.2); }
+
+  #banner {
+    position: absolute; left: 50%; top: 20%;
+    transform: translateX(-50%);
+    text-align: center; pointer-events: none;
+    opacity: 0; transition: opacity .3s ease;
+    text-shadow: 0 2px 12px rgba(0,0,0,.8);
+  }
+  #banner.show { opacity: 1; }
+  #banner h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: .03em; font-weight: 600; }
+  #banner p { margin: 0; color: #b9c8dc; font-size: 13px; }
+
+  #debrief {
+    position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(9, 15, 28, 0.94); border: 1px solid var(--line);
+    border-radius: 11px; padding: 16px 20px;
+    width: min(330px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px); overflow-y: auto;
+    backdrop-filter: blur(10px);
+    display: none; z-index: 10;
+  }
+  #debrief.show { display: block; }
+  #debrief h2 { margin: 0 0 3px; font-size: 18px; font-weight: 600; }
+  #debrief .sub { color: var(--dim); font-size: 12px; margin-bottom: 11px; }
+  #debrief .note {
+    margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line);
+    color: var(--amber); font-size: 12px; line-height: 1.5;
+  }
+  #debrief button {
+    margin-top: 13px; width: 100%;
+    background: rgba(95, 211, 224, .12); color: var(--cyan);
+    border: 1px solid rgba(95, 211, 224, .35); border-radius: 6px;
+    padding: 7px; font-size: 11px; letter-spacing: .07em; text-transform: uppercase;
+    cursor: pointer; font-family: inherit;
+  }
+  #debrief button:hover { background: rgba(95, 211, 224, .2); }
+
+  /* Small screens: shrink the panels and drop the key hints out of the way. */
+  @media (max-width: 620px), (max-height: 520px) {
+    #left { width: 140px; } #right { width: 136px; }
+    .hud { padding: 6px 8px; }
+    .v { font-size: 11px; } .k { font-size: 9px; }
+    #bar { gap: 2px 8px; }
+    #viewctl { top: 172px; }
+    #viewctl button { width: 30px; height: 26px; font-size: 11px; }
+    #bar span.hint { font-size: 10px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud" id="left">
+  <div class="title">Flight</div>
+  <div class="row"><span class="k">Altitude</span><span class="v" id="alt">0 m</span></div>
+  <div class="row"><span class="k">Speed</span><span class="v" id="spd">0 m/s</span></div>
+  <div class="row"><span class="k">Climb</span><span class="v" id="vspd">0 m/s</span></div>
+  <div class="row"><span class="k">Push/weight</span><span class="v" id="twr">0.00</span></div>
+  <div class="row"><span class="k">Engine</span><span class="v" id="eng">off</span></div>
+  <div class="sep"></div>
+  <div id="stageList"></div>
+  <div class="row"><span class="k">Mass</span><span class="v" id="mass">0 kg</span></div>
+</div>
+
+<div class="hud" id="right">
+  <div class="title">Orbit</div>
+  <div class="row"><span class="k">High pt</span><span class="v" id="apo">—</span></div>
+  <div class="row"><span class="k">Low pt</span><span class="v" id="peri">—</span></div>
+  <div class="row"><span class="k">Lap</span><span class="v" id="per">—</span></div>
+  <div class="sep"></div>
+  <div class="row"><span class="k">Budget</span><span class="v" id="dvleft">0 m/s</span></div>
+  <div class="row"><span class="k">Air</span><span class="v" id="qval">0 Pa</span></div>
+  <div class="row"><span class="k">Warp</span><span class="v" id="warp" style="color:var(--amber)">1x</span></div>
+  <div class="row"><span class="k">Zoom</span><span class="v" id="zoomv">1.0x</span></div>
+  <div class="row"><span class="k">Time</span><span class="v" id="met">0:00</span></div>
+</div>
+
+<div class="hud" id="bar">
+  <span class="hint"><span class="key">A</span><span class="key">D</span> steer</span>
+  <span class="hint"><span class="key">Space</span> ignite / cut</span>
+  <span class="hint"><span class="key">S</span> drop stage</span>
+  <span class="hint"><span class="key">M</span> map</span>
+  <span class="hint"><span class="key">,</span><span class="key">.</span> warp</span>
+  <span class="hint"><span class="key">+</span><span class="key">&minus;</span> zoom</span>
+  <span class="hint"><span class="key">0</span> reset view</span>
+  <span class="hint"><span class="key">G</span> guide</span>
+  <span class="hint"><span class="key">R</span> reset</span>
+</div>
+
+<div id="viewctl">
+  <button data-act="in" title="Zoom in">+</button>
+  <button data-act="out" title="Zoom out">&minus;</button>
+  <button data-act="map" title="Toggle map view">map</button>
+  <button data-act="home" title="Reset the view">reset</button>
+</div>
+
+<div id="banner"><h1></h1><p></p></div>
+<div id="debrief"></div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// World. A 1:10 scale planet with Earth's surface gravity. Every figure here is
+// data, so changing scale is a matter of editing these numbers.
+// ---------------------------------------------------------------------------
+const WORLD = {
+  radius: 637100,              // m
+  surfaceGravity: 9.81,        // m/s^2
+  atmosphereTop: 60000,        // m
+  scaleHeight: 5000,           // m
+  surfaceDensity: 1.225,       // kg/m^3
+};
+WORLD.mu = WORLD.surfaceGravity * WORLD.radius * WORLD.radius;
+WORLD.parkingAltitude = WORLD.atmosphereTop + 10000;
+
+const G0 = 9.80665;            // converts Isp in seconds to exhaust velocity
+const TAU = Math.PI * 2;
+
+// ---------------------------------------------------------------------------
+// The preset rocket. Two stages plus a capsule. Total ideal speed budget is
+// about 4660 m/s against roughly 3600 m/s needed for orbit, so there is margin
+// for an imperfect ascent but not for a careless one.
+// ---------------------------------------------------------------------------
+const PAYLOAD_MASS = 700;      // kg, the capsule
+
+function freshStages() {
+  return [
+    {
+      name: 'Booster',
+      dryMass: 900, propMax: 4000, prop: 4000,
+      thrustSL: 105000, thrustVac: 116000,
+      ispSL: 282, ispVac: 311,
+      curve: 1,                // fixed bell nozzle
+      length: 14, width: 3.0,
+    },
+    {
+      name: 'Upper stage',
+      dryMass: 350, propMax: 900, prop: 900,
+      thrustSL: 11000, thrustVac: 20000,
+      ispSL: 200, ispVac: 348,
+      curve: 1,                // vacuum bell: feeble down low
+      length: 7, width: 2.4,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Vector helpers
+// ---------------------------------------------------------------------------
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const len = (v) => Math.hypot(v.x, v.y);
+const norm = (v) => { const m = len(v); return m ? { x: v.x / m, y: v.y / m } : { x: 0, y: 0 }; };
+const perp = (v) => ({ x: -v.y, y: v.x });   // 90 degrees counter-clockwise
+/**
+ * Downrange: the horizontal direction the vehicle flies toward.
+ *
+ * The flight camera puts local up at screen up, and any pure rotation that does
+ * that necessarily sends the counter-clockwise perpendicular to screen LEFT. So
+ * downrange is the clockwise perpendicular, which puts it on screen right where
+ * a player expects it. The orbit then runs clockwise, which the orbit code
+ * already handles through its retrograde path.
+ */
+const downrange = (up) => ({ x: up.y, y: -up.x });
+const cross = (a, b) => a.x * b.y - a.y * b.x;
+const dot = (a, b) => a.x * b.x + a.y * b.y;
+
+// ---------------------------------------------------------------------------
+// Keplerian orbits. Coasting is propagated analytically from these elements so
+// that time warp introduces no drift at all, however long the player skips.
+// ---------------------------------------------------------------------------
+function elementsFromState(pos, vel, mu) {
+  const retro = cross(pos, vel) < 0;
+  const r = retro ? { x: pos.x, y: -pos.y } : pos;
+  const v = retro ? { x: vel.x, y: -vel.y } : vel;
+
+  const rm = len(r);
+  const v2 = dot(v, v);
+  const a = -mu / (2 * (v2 / 2 - mu / rm));
+  const rv = dot(r, v);
+  const ex = ((v2 - mu / rm) * r.x - rv * v.x) / mu;
+  const ey = ((v2 - mu / rm) * r.y - rv * v.y) / mu;
+  const e = Math.hypot(ex, ey);
+  const omega = e < 1e-12 ? 0 : Math.atan2(ey, ex);
+  const nu = ((Math.atan2(r.y, r.x) - omega) % TAU + TAU) % TAU;
+  return { a, e, omega, nu, retro, mu };
+}
+
+function stateFromElements(el) {
+  const { a, e, omega, nu, mu } = el;
+  const p = a * (1 - e * e);
+  const rm = p / (1 + e * Math.cos(nu));
+  const k = Math.sqrt(mu / Math.abs(p));
+  const xp = rm * Math.cos(nu), yp = rm * Math.sin(nu);
+  const vxp = -k * Math.sin(nu), vyp = k * (e + Math.cos(nu));
+  const c = Math.cos(omega), s = Math.sin(omega);
+  let pos = { x: xp * c - yp * s, y: xp * s + yp * c };
+  let vel = { x: vxp * c - vyp * s, y: vxp * s + vyp * c };
+  if (el.retro) { pos = { x: pos.x, y: -pos.y }; vel = { x: vel.x, y: -vel.y }; }
+  return { pos, vel };
+}
+
+function propagate(el, dt) {
+  if (el.e >= 1 || !isFinite(el.a) || el.a <= 0) return el;   // caller integrates instead
+  const E = 2 * Math.atan2(Math.sqrt(1 - el.e) * Math.sin(el.nu / 2),
+                           Math.sqrt(1 + el.e) * Math.cos(el.nu / 2));
+  const M = E - el.e * Math.sin(E);
+  const n = Math.sqrt(el.mu / (el.a ** 3));
+  let M2 = ((M + n * dt) % TAU + TAU) % TAU;
+  let E2 = el.e < 0.8 ? M2 : Math.PI;
+  for (let i = 0; i < 60; i++) {
+    const f = E2 - el.e * Math.sin(E2) - M2;
+    const step = f / (1 - el.e * Math.cos(E2));
+    E2 -= step;
+    if (Math.abs(step) < 1e-14) break;
+  }
+  const nu2 = 2 * Math.atan2(Math.sqrt(1 + el.e) * Math.sin(E2 / 2),
+                             Math.sqrt(1 - el.e) * Math.cos(E2 / 2));
+  return { ...el, nu: ((nu2 % TAU) + TAU) % TAU };
+}
+
+const apoapsis = (el) => el.a * (1 + el.e);
+const periapsis = (el) => el.a * (1 - el.e);
+const periodOf = (el) => TAU * Math.sqrt(el.a ** 3 / el.mu);
+
+// ---------------------------------------------------------------------------
+// Atmosphere
+// ---------------------------------------------------------------------------
+function pressureRatio(alt) {
+  if (alt >= WORLD.atmosphereTop) return 0;
+  return Math.exp(-Math.max(alt, 0) / WORLD.scaleHeight);
+}
+const density = (alt) => alt >= WORLD.atmosphereTop ? 0 : WORLD.surfaceDensity * pressureRatio(alt);
+
+// ---------------------------------------------------------------------------
+// Vehicle state
+// ---------------------------------------------------------------------------
+const DRAG_AREA = 5.0;
+const DRAG_CD = 0.3;
+const TURN_RATE = 1.15;        // rad/s
+
+let ship, stars;
+
+function reset() {
+  ship = {
+    pos: { x: WORLD.radius, y: 0 },
+    vel: { x: 0, y: 0 },
+    heading: 0,                // rad, measured from local vertical, positive = tipped east
+    stages: freshStages(),
+    active: 0,
+    jettisoned: [],
+    throttle: 0,
+    engineOn: false,           // latched: Space ignites, Space again cuts
+    time: 0,
+    dvSpent: 0,
+    status: 'prelaunch',       // prelaunch | flying | crashed | landed
+    orbitAchieved: false,
+    warp: 1,
+    mapView: false,
+    zoom: 1,                   // flight view zoom multiplier
+    mapZoom: 1,
+    pan: { x: 0, y: 0 },       // map view panning, in screen pixels
+    guide: true,
+    maxQ: 0,
+  };
+  document.getElementById('debrief').classList.remove('show');
+  showBanner('', '');
+}
+
+const activeStage = () => ship.stages[ship.active] || null;
+
+function totalMass() {
+  let m = PAYLOAD_MASS;
+  for (let i = ship.active; i < ship.stages.length; i++) {
+    m += ship.stages[i].dryMass + ship.stages[i].prop;
+  }
+  return m;
+}
+
+/** Speed budget still available, summed over every stage still attached. */
+function remainingDeltaV() {
+  let carried = PAYLOAD_MASS;
+  let dv = 0;
+  for (let i = ship.stages.length - 1; i >= ship.active; i--) {
+    const s = ship.stages[i];
+    const m1 = carried + s.dryMass;
+    const m0 = m1 + s.prop;
+    if (s.prop > 0) dv += s.ispVac * G0 * Math.log(m0 / m1);
+    carried = m0;
+  }
+  return dv;
+}
+
+/** Dry mass of attached stages that have already run out of propellant. */
+function deadMassCarried() {
+  let dead = 0;
+  for (let i = ship.active; i < ship.stages.length; i++) {
+    if (ship.stages[i].prop <= 0.5) dead += ship.stages[i].dryMass;
+  }
+  return dead;
+}
+
+function enginePerformance(stage, alt) {
+  const p = Math.pow(pressureRatio(alt), stage.curve);
+  return {
+    thrust: stage.thrustVac + (stage.thrustSL - stage.thrustVac) * p,
+    isp: stage.ispVac + (stage.ispSL - stage.ispVac) * p,
+  };
+}
+
+const altitudeOf = (pos) => len(pos) - WORLD.radius;
+
+/** Thrust direction: the local vertical rotated by the ship's heading. */
+function thrustDirection() {
+  const up = norm(ship.pos);
+  const dr = downrange(up);
+  return {
+    x: up.x * Math.cos(ship.heading) + dr.x * Math.sin(ship.heading),
+    y: up.y * Math.cos(ship.heading) + dr.y * Math.sin(ship.heading),
+  };
+}
+
+/** The gravity-turn heading the steering guide suggests, in the same units. */
+function guideHeading() {
+  const alt = altitudeOf(ship.pos);
+  const start = 0.004 * WORLD.radius;
+  const end = WORLD.atmosphereTop;
+  const frac = Math.min(1, Math.max(0, (alt - start) / (end - start)));
+  return (Math.PI / 2) * Math.sqrt(frac);
+}
+
+// ---------------------------------------------------------------------------
+// Integration. Velocity Verlet while thrust or drag is acting; analytic
+// Keplerian propagation whenever the ship is coasting in vacuum.
+// ---------------------------------------------------------------------------
+function accel(pos, vel, mass, thrust, dir) {
+  const r = len(pos);
+  const g = -WORLD.mu / (r * r * r);
+  let ax = pos.x * g, ay = pos.y * g;
+
+  if (thrust > 0) {
+    ax += (dir.x * thrust) / mass;
+    ay += (dir.y * thrust) / mass;
+  }
+  const rho = density(r - WORLD.radius);
+  if (rho > 0) {
+    const v = len(vel);
+    if (v > 0) {
+      const d = (0.5 * rho * v * v * DRAG_CD * DRAG_AREA) / mass;
+      ax -= (vel.x / v) * d;
+      ay -= (vel.y / v) * d;
+    }
+  }
+  return { x: ax, y: ay };
+}
+
+function physicsStep(dt) {
+  const stage = activeStage();
+  const alt = altitudeOf(ship.pos);
+  const mass = totalMass();
+
+  let thrust = 0, isp = 0;
+  if (stage && ship.throttle > 0 && stage.prop > 0) {
+    const perf = enginePerformance(stage, alt);
+    thrust = perf.thrust * ship.throttle;
+    isp = perf.isp;
+  }
+  const dir = thrustDirection();
+
+  const a0 = accel(ship.pos, ship.vel, mass, thrust, dir);
+  const p1 = {
+    x: ship.pos.x + ship.vel.x * dt + 0.5 * a0.x * dt * dt,
+    y: ship.pos.y + ship.vel.y * dt + 0.5 * a0.y * dt * dt,
+  };
+  const vHalf = { x: ship.vel.x + 0.5 * a0.x * dt, y: ship.vel.y + 0.5 * a0.y * dt };
+  const a1 = accel(p1, vHalf, mass, thrust, dir);
+
+  // Hold the vehicle on the pad until thrust actually exceeds weight.
+  const risingOffPad = ship.status === 'prelaunch';
+  if (risingOffPad && len(p1) <= WORLD.radius) {
+    if (thrust > 0) {
+      const flow = thrust / (isp * G0);
+      stage.prop = Math.max(0, stage.prop - flow * dt);
+      ship.dvSpent += (thrust / mass) * dt;
+    }
+    ship.time += dt;
+    return;
+  }
+  if (risingOffPad) ship.status = 'flying';
+
+  ship.pos = p1;
+  ship.vel = {
+    x: ship.vel.x + 0.5 * (a0.x + a1.x) * dt,
+    y: ship.vel.y + 0.5 * (a0.y + a1.y) * dt,
+  };
+
+  if (thrust > 0) {
+    const flow = thrust / (isp * G0);
+    stage.prop = Math.max(0, stage.prop - flow * dt);
+    ship.dvSpent += (thrust / mass) * dt;
+  }
+
+  const rho = density(altitudeOf(ship.pos));
+  ship.maxQ = Math.max(ship.maxQ, 0.5 * rho * dot(ship.vel, ship.vel));
+  ship.time += dt;
+}
+
+function advance(frameDt) {
+  if (ship.status === 'crashed' || ship.status === 'landed') return;
+
+  const alt = altitudeOf(ship.pos);
+  const thrusting = ship.throttle > 0 && activeStage() && activeStage().prop > 0;
+  const inAir = alt < WORLD.atmosphereTop;
+
+  // Time warp is only honoured while coasting in vacuum, where the analytic
+  // propagation is exact. Otherwise it is clamped back to real time.
+  if ((thrusting || inAir) && ship.warp > 1) ship.warp = 1;
+
+  if (!thrusting && !inAir && ship.warp > 1) {
+    const el = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+    if (el.e < 1 && el.a > 0) {
+      const next = propagate(el, frameDt * ship.warp);
+      const st = stateFromElements(next);
+      ship.pos = st.pos;
+      ship.vel = st.vel;
+      ship.time += frameDt * ship.warp;
+      checkOutcome();
+      return;
+    }
+  }
+
+  const total = frameDt * ship.warp;
+  const steps = Math.min(400, Math.max(1, Math.ceil(total / 0.02)));
+  const dt = total / steps;
+  for (let i = 0; i < steps; i++) {
+    physicsStep(dt);
+    if (altitudeOf(ship.pos) < 0) break;
+  }
+  checkOutcome();
+}
+
+function checkOutcome() {
+  const alt = altitudeOf(ship.pos);
+  if (alt < 0) {
+    const speed = len(ship.vel);
+    const vertical = dot(ship.vel, norm(ship.pos));
+    ship.pos = { x: norm(ship.pos).x * WORLD.radius, y: norm(ship.pos).y * WORLD.radius };
+    ship.vel = { x: 0, y: 0 };
+    if (Math.abs(vertical) < 12 && speed < 25) {
+      ship.status = 'landed';
+      debrief('Landed', 'Back on the ground in one piece.', false);
+    } else {
+      ship.status = 'crashed';
+      debrief('Destroyed', `Hit the ground at ${Math.round(speed)} m/s.`, false);
+    }
+    return;
+  }
+  // Reaching orbit shows the debrief but does not end the flight, so the orbit
+  // can be watched, raised, or deliberately thrown away.
+  if (ship.status === 'flying' && !ship.orbitAchieved) {
+    const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+    if (o.e < 1 && o.a > 0 && periapsis(o) - WORLD.radius > WORLD.atmosphereTop) {
+      ship.orbitAchieved = true;
+      debrief('Orbit achieved', 'A stable orbit, clear of the atmosphere.', true);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Staging
+// ---------------------------------------------------------------------------
+function dropStage() {
+  if (ship.active >= ship.stages.length - 1) {
+    flash('No stage left to drop');
+    return;
+  }
+  ship.jettisoned.push({
+    stage: ship.stages[ship.active],
+    pos: { ...ship.pos },
+    vel: { ...ship.vel },
+    heading: ship.heading,
+    born: ship.time,
+  });
+  ship.active++;
+  flash(`${ship.stages[ship.active].name} active`);
+}
+
+// ---------------------------------------------------------------------------
+// View controls: zoom and pan, by wheel, keys, drag, pinch or buttons.
+// ---------------------------------------------------------------------------
+function applyZoom(factor) {
+  if (ship.mapView) ship.mapZoom = clamp(ship.mapZoom * factor, 0.12, 80);
+  else ship.zoom = clamp(ship.zoom * factor, 0.05, 60);
+}
+function resetView() {
+  ship.zoom = 1;
+  ship.mapZoom = 1;
+  ship.pan = { x: 0, y: 0 };
+}
+
+const pointers = new Map();
+let pinchDistance = 0;
+
+function bindViewControls(el) {
+  el.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    // Normalise the three delta modes so a trackpad and a wheel feel similar.
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+    applyZoom(Math.exp(-e.deltaY * unit * 0.0018));
+  }, { passive: false });
+
+  el.addEventListener('pointerdown', (e) => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+
+  el.addEventListener('pointermove', (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const next = { x: e.clientX, y: e.clientY };
+
+    if (pointers.size === 2) {
+      pointers.set(e.pointerId, next);
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDistance > 0 && d > 0) applyZoom(d / pinchDistance);
+      pinchDistance = d;
+      return;
+    }
+
+    // Dragging pans the map. The flight view stays locked to the ship.
+    if (ship.mapView) {
+      ship.pan.x += next.x - prev.x;
+      ship.pan.y += next.y - prev.y;
+    }
+    pointers.set(e.pointerId, next);
+  });
+
+  const release = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchDistance = 0;
+  };
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('pointerleave', release);
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+const keys = new Set();
+const WARPS = [1, 5, 25, 100, 1000];
+
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if ([' ', 'a', 'd', 's', 'm', 'r', 'g', ',', '.', '=', '+', '-', '_', '0'].includes(k)) {
+    e.preventDefault();
+  }
+  if (keys.has(k)) return;
+  keys.add(k);
+
+  if (k === ' ') {
+    ship.engineOn = !ship.engineOn;
+    if (ship.engineOn) {
+      ship.warp = 1;           // no warping under power
+      const st = activeStage();
+      if (!st || st.prop <= 0) flash('No propellant in this stage');
+    }
+  }
+  if (k === 's') dropStage();
+  if (k === 'm') ship.mapView = !ship.mapView;
+  if (k === '=' || k === '+') applyZoom(1.3);
+  if (k === '-' || k === '_') applyZoom(1 / 1.3);
+  if (k === '0') resetView();
+  if (k === 'g') ship.guide = !ship.guide;
+  if (k === 'r') reset();
+  if (k === ',' || k === '.') {
+    const i = WARPS.indexOf(ship.warp);
+    const next = k === '.' ? Math.min(WARPS.length - 1, i + 1) : Math.max(0, i - 1);
+    const alt = altitudeOf(ship.pos);
+    if (WARPS[next] > 1 && (ship.engineOn || alt < WORLD.atmosphereTop)) {
+      flash('Warp needs engines off and clear air');
+    } else {
+      ship.warp = WARPS[next];
+    }
+  }
+});
+addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+
+function readInput(dt) {
+  if (ship.status === 'crashed' || ship.status === 'landed') {
+    ship.throttle = 0;
+    ship.engineOn = false;
+    return;
+  }
+  // The engine stays lit until it is cut or runs dry, rather than tracking the
+  // key. Staging while lit ignites the next stage straight away.
+  const st = activeStage();
+  ship.throttle = ship.engineOn && st && st.prop > 0 ? 1 : 0;
+  if (ship.throttle > 0 && ship.warp > 1) ship.warp = 1;
+  if (keys.has('a')) ship.heading -= TURN_RATE * dt;
+  if (keys.has('d')) ship.heading += TURN_RATE * dt;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+//
+// The planet is 637 km across and the rocket is 25 m long, so the two cannot be
+// drawn in the same coordinate space. At launch zoom the planet's radius is over
+// a million pixels, which browsers will not rasterise: they draw nothing at all
+// and report no error. So close to the ground the surface is sampled across the
+// visible arc only, and the view is rotated to put local vertical at screen up.
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+/** Beyond this many pixels a circle stops being drawable, so sample it instead. */
+const SAFE_RADIUS_PX = 20000;
+
+/**
+ * Measures the canvas and resizes its backing store to match. Called every frame
+ * because a single measurement at startup is not trustworthy: an embedded or
+ * late-laid-out viewport can report zero, and the panel can be resized at any
+ * time. The comparison makes it free when nothing has changed.
+ */
+function syncSize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(canvas.clientWidth || window.innerWidth || 960));
+  const h = Math.max(1, Math.round(canvas.clientHeight || window.innerHeight || 600));
+  if (w === W && h === H && dpr === DPR) return;
+  W = w; H = h; DPR = dpr;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  // Setting width or height resets the context, so the transform goes back on.
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+const resize = syncSize;
+addEventListener('resize', syncSize);
+addEventListener('orientationchange', syncSize);
+if (typeof ResizeObserver === 'function') {
+  try { new ResizeObserver(syncSize).observe(canvas); } catch (e) { /* ignore */ }
+}
+
+function makeStars(n) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.push({
+      a: Math.random() * TAU,
+      r: 0.12 + Math.random() * 0.88,
+      s: 0.5 + Math.random() * 1.2,
+      o: 0.22 + Math.random() * 0.6,
+    });
+  }
+  return out;
+}
+
+/**
+ * In flight the camera rotates with the ship's position so that "up" is up and
+ * the ground stays below. On the map it does not rotate, because the shape of
+ * the whole orbit is the point.
+ */
+function camera() {
+  const r = len(ship.pos);
+  const alt = Math.max(0, r - WORLD.radius);
+  if (ship.mapView) {
+    const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+    let far = WORLD.radius * 1.35;
+    if (o.e < 1 && o.a > 0) far = Math.max(far, apoapsis(o) * 1.12);
+    else far = Math.max(far, r * 1.3);
+    const base = (far * 2) / Math.max(200, Math.min(W, H));
+    return {
+      mpp: clamp(base / ship.mapZoom, 20, 400000),
+      alpha: 0, rotated: false,
+      cx: W / 2 + ship.pan.x, cy: H / 2 + ship.pan.y,
+    };
+  }
+  const base = 0.42 * Math.pow(1 + alt / 900, 1.58);
+  return {
+    mpp: clamp(base / ship.zoom, 0.06, 12000),
+    alpha: Math.PI / 2 - Math.atan2(ship.pos.y, ship.pos.x),
+    cx: W / 2, cy: H * 0.62, rotated: true,
+  };
+}
+
+function makeProjector(cam) {
+  const ca = Math.cos(cam.alpha), sa = Math.sin(cam.alpha);
+  const rot = (v) => cam.rotated ? { x: v.x * ca - v.y * sa, y: v.x * sa + v.y * ca } : v;
+  return {
+    point: (p) => {
+      const rel = rot({ x: p.x - ship.pos.x, y: p.y - ship.pos.y });
+      return { x: cam.cx + rel.x / cam.mpp, y: cam.cy - rel.y / cam.mpp };
+    },
+    dir: (v) => { const d = rot(v); return { x: d.x, y: -d.y }; },
+  };
+}
+
+function drawStars(cam) {
+  const diag = Math.hypot(W, H) * 0.75;
+  const ca = Math.cos(cam.alpha), sa = Math.sin(cam.alpha);
+  ctx.save();
+  for (const st of stars) {
+    const d = st.r * diag;
+    const x0 = Math.cos(st.a) * d, y0 = Math.sin(st.a) * d;
+    const x = W / 2 + (x0 * ca - y0 * sa);
+    const y = H / 2 - (x0 * sa + y0 * ca);
+    if (x < -2 || x > W + 2 || y < -2 || y > H + 2) continue;
+    ctx.globalAlpha = st.o;
+    ctx.fillStyle = '#cfe0f5';
+    ctx.fillRect(x, y, st.s, st.s);
+  }
+  ctx.restore();
+}
+
+/** Blue near the ground, fading to black as the air thins. */
+function drawSky(cam) {
+  const alt = Math.max(0, len(ship.pos) - WORLD.radius);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  for (let i = 0; i <= 4; i++) {
+    const a = alt + (cam.cy - (i / 4) * H) * cam.mpp;
+    const d = density(Math.max(0, a)) / WORLD.surfaceDensity;
+    g.addColorStop(i / 4, 'rgba(86,150,220,' + (Math.pow(d, 0.42) * 0.5).toFixed(3) + ')');
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function surfacePoint(cam, r, radius, th) {
+  return {
+    x: cam.cx + (radius * Math.sin(th)) / cam.mpp,
+    y: cam.cy + (r - radius * Math.cos(th)) / cam.mpp,
+  };
+}
+
+function drawGround(cam, pr) {
+  const r = len(ship.pos);
+  const Rp = WORLD.radius;
+  const rPx = Rp / cam.mpp;
+
+  if (rPx < SAFE_RADIUS_PX) {
+    const o = pr.point({ x: 0, y: 0 });
+    const atmPx = (Rp + WORLD.atmosphereTop) / cam.mpp;
+    const grad = ctx.createRadialGradient(o.x, o.y, rPx, o.x, o.y, atmPx);
+    grad.addColorStop(0, 'rgba(92,158,224,0.40)');
+    grad.addColorStop(0.5, 'rgba(70,126,198,0.15)');
+    grad.addColorStop(1, 'rgba(60,110,180,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(o.x, o.y, atmPx, 0, TAU); ctx.fill();
+
+    ctx.fillStyle = '#17243b';
+    ctx.beginPath(); ctx.arc(o.x, o.y, rPx, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(126,186,240,0.5)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(o.x, o.y, rPx, 0, TAU); ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(126,186,240,0.18)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * TAU;
+      const inner = Rp - (i % 3 === 0 ? 11000 : 5000);
+      ctx.moveTo(o.x + Math.cos(a) * inner / cam.mpp, o.y + Math.sin(a) * inner / cam.mpp);
+      ctx.lineTo(o.x + Math.cos(a) * Rp / cam.mpp, o.y + Math.sin(a) * Rp / cam.mpp);
+    }
+    ctx.stroke();
+    return;
+  }
+
+  // Close in: sample only the arc of surface that can actually be on screen.
+  const half = (W / 2 + 80) * cam.mpp;
+  const thetaMax = Math.asin(Math.min(0.9999, half / Rp));
+  const N = 150;
+  const trace = (radius) => {
+    for (let i = 0; i <= N; i++) {
+      const th = -thetaMax + (2 * thetaMax * i) / N;
+      const p = surfacePoint(cam, r, radius, th);
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+  };
+
+  ctx.beginPath(); trace(Rp);
+  ctx.lineTo(W + 140, H + 240);
+  ctx.lineTo(-140, H + 240);
+  ctx.closePath();
+  ctx.fillStyle = '#17243b';
+  ctx.fill();
+
+  ctx.beginPath(); trace(Rp);
+  ctx.strokeStyle = 'rgba(126,186,240,0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Ticks on the ground, so climbing and moving downrange are both visible.
+  const psi = Math.atan2(ship.pos.y, ship.pos.x);
+  const step = Math.max(2e-5, (cam.mpp * 55) / Rp);
+  const kStart = Math.ceil((psi - thetaMax) / step);
+  const kEnd = Math.floor((psi + thetaMax) / step);
+  const depth = Math.min(20000, Math.max(6, cam.mpp * 14));
+  ctx.strokeStyle = 'rgba(126,186,240,0.22)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let k = kStart; k <= kEnd && k - kStart < 500; k++) {
+    const th = k * step - psi;
+    const a = surfacePoint(cam, r, Rp, th);
+    const b = surfacePoint(cam, r, Rp - depth, th);
+    ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+  }
+  ctx.stroke();
+}
+
+function drawPad(cam, pr) {
+  const p = pr.point({ x: WORLD.radius, y: 0 });
+  if (p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) return;
+  ctx.fillStyle = 'rgba(240,181,88,0.9)';
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 3.2, 0, TAU);
+  ctx.fill();
+}
+
+function drawOrbit(cam, pr) {
+  const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+  if (!(o.e < 1 && o.a > 0)) return;
+  // An ellipse far larger than the screen is not worth drawing, and very large
+  // path coordinates are exactly what breaks the canvas.
+  if (apoapsis(o) / cam.mpp > 40000) return;
+
+  const pts = [];
+  const N = 220;
+  for (let i = 0; i <= N; i++) {
+    const st = stateFromElements({ ...o, nu: (i / N) * TAU });
+    pts.push({ p: pr.point(st.pos), inside: len(st.pos) < WORLD.radius });
+  }
+  ctx.lineWidth = 1.3;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    ctx.strokeStyle = (a.inside || b.inside) ? 'rgba(239,109,109,0.5)' : 'rgba(95,211,224,0.6)';
+    ctx.beginPath();
+    ctx.moveTo(a.p.x, a.p.y);
+    ctx.lineTo(b.p.x, b.p.y);
+    ctx.stroke();
+  }
+
+  const mark = (nu, colour, label) => {
+    const st = stateFromElements({ ...o, nu });
+    const sp = pr.point(st.pos);
+    if (sp.x < -60 || sp.x > W + 60 || sp.y < -60 || sp.y > H + 60) return;
+    ctx.fillStyle = colour;
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, 3.2, 0, TAU); ctx.fill();
+    ctx.font = '10px ui-monospace, Menlo, monospace';
+    ctx.fillText(label, sp.x + 6, sp.y + 3);
+  };
+  mark(Math.PI, 'rgba(95,211,224,0.95)', 'high');
+  if (periapsis(o) > WORLD.radius) mark(0, 'rgba(111,217,138,0.95)', 'low');
+}
+
+function drawShip(cam, pr) {
+  const stagesLeft = ship.stages.slice(ship.active);
+  const totalLen = stagesLeft.reduce((s, x) => s + x.length, 0) + 4;
+
+  if (totalLen / cam.mpp < 10) {
+    ctx.fillStyle = '#f4f8ff';
+    ctx.beginPath(); ctx.arc(cam.cx, cam.cy, 3.4, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(244,248,255,0.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cam.cx, cam.cy, 7, 0, TAU); ctx.stroke();
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(cam.cx, cam.cy);
+  if (cam.rotated) {
+    // Local vertical is already screen up, so heading alone tilts the rocket.
+    ctx.rotate(ship.heading);
+  } else {
+    const d = pr.dir(thrustDirection());
+    const m = Math.hypot(d.x, d.y) || 1;
+    ctx.rotate(Math.atan2(d.x / m, -d.y / m));
+  }
+
+  const S = 1 / cam.mpp;
+  let y = -(totalLen / 2) * S;
+
+  // A flat silhouette reads as a brick, so each section gets a rounded shading
+  // gradient across its width and the booster gets fins.
+  const shade = (w, dark, mid, light) => {
+    const g = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+    g.addColorStop(0, dark);
+    g.addColorStop(0.38, mid);
+    g.addColorStop(0.62, light);
+    g.addColorStop(1, dark);
+    return g;
+  };
+
+  // Nose cone, curved rather than a plain triangle.
+  const capW = 2.4 * S, capH = 5.2 * S;
+  ctx.fillStyle = shade(capW, '#8fa2ba', '#dce6f5', '#f2f7ff');
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.quadraticCurveTo(capW / 2, y + capH * 0.62, capW / 2, y + capH);
+  ctx.lineTo(-capW / 2, y + capH);
+  ctx.quadraticCurveTo(-capW / 2, y + capH * 0.62, 0, y);
+  ctx.closePath();
+  ctx.fill();
+  y += capH;
+
+  for (let i = stagesLeft.length - 1; i >= 0; i--) {
+    const st = stagesLeft[i];
+    const w = st.width * S, h = st.length * S;
+
+    ctx.fillStyle = i === 0
+      ? shade(w, '#5e7390', '#a8bcd4', '#cfdcee')
+      : shade(w, '#6e8299', '#b9c8dc', '#dce6f5');
+    ctx.fillRect(-w / 2, y, w, h);
+
+    // Propellant level, filling from the bottom of the tank.
+    const f = st.prop / st.propMax;
+    if (f > 0) {
+      ctx.fillStyle = 'rgba(95,211,224,0.30)';
+      ctx.fillRect(-w / 2, y + h * (1 - f), w, h * f);
+      ctx.fillStyle = 'rgba(95,211,224,0.75)';
+      ctx.fillRect(-w / 2, y + h * (1 - f), w, Math.max(0.6, 0.5 * S));
+    }
+
+    // Interstage band at the top of each stage.
+    ctx.fillStyle = 'rgba(28,40,60,0.75)';
+    ctx.fillRect(-w / 2, y, w, Math.max(0.8, 0.7 * S));
+
+    ctx.strokeStyle = 'rgba(10,16,30,0.55)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-w / 2, y, w, h);
+    y += h;
+
+    if (i === 0) {
+      // Fins, which do most of the work of making it look like a rocket.
+      const finH = 3.4 * S, finW = 1.7 * S;
+      ctx.fillStyle = '#7b8ea8';
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(sgn * (w / 2), y - finH);
+        ctx.lineTo(sgn * (w / 2 + finW), y + finH * 0.35);
+        ctx.lineTo(sgn * (w / 2), y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Engine bell.
+      const nz = 2.8 * S;
+      ctx.fillStyle = shade(w, '#45546b', '#7d8fa6', '#9eb0c6');
+      ctx.beginPath();
+      ctx.moveTo(-w / 2.8, y);
+      ctx.lineTo(w / 2.8, y);
+      ctx.quadraticCurveTo(w / 1.9, y + nz * 0.7, w / 1.85, y + nz);
+      ctx.lineTo(-w / 1.85, y + nz);
+      ctx.quadraticCurveTo(-w / 1.9, y + nz * 0.7, -w / 2.8, y);
+      ctx.closePath();
+      ctx.fill();
+      y += nz;
+    }
+  }
+
+  const act = activeStage();
+  if (ship.throttle > 0 && act && act.prop > 0) {
+    const spread = 1 + 2.2 * (1 - pressureRatio(altitudeOf(ship.pos)));
+    const plume = (9 + Math.random() * 6) * S * spread;
+    const g2 = ctx.createLinearGradient(0, y, 0, y + plume);
+    g2.addColorStop(0, 'rgba(255,228,170,0.95)');
+    g2.addColorStop(0.35, 'rgba(255,158,74,0.75)');
+    g2.addColorStop(1, 'rgba(255,110,60,0)');
+    ctx.fillStyle = g2;
+    ctx.beginPath();
+    ctx.moveTo(-1.2 * S * spread, y);
+    ctx.lineTo(1.2 * S * spread, y);
+    ctx.lineTo(0, y + plume);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawMarkers(cam, pr) {
+  const up = norm(ship.pos);
+  const dr = downrange(up);
+  const radius = 52;
+
+  const arrow = (worldDir, colour, dashed) => {
+    const d = pr.dir(worldDir);
+    const m = Math.hypot(d.x, d.y) || 1;
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash(dashed ? [3, 3] : []);
+    ctx.beginPath();
+    ctx.moveTo(cam.cx + (d.x / m) * 20, cam.cy + (d.y / m) * 20);
+    ctx.lineTo(cam.cx + (d.x / m) * radius, cam.cy + (d.y / m) * radius);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.arc(cam.cx + (d.x / m) * radius, cam.cy + (d.y / m) * radius, 2.6, 0, TAU);
+    ctx.fill();
+  };
+
+  arrow(thrustDirection(), 'rgba(244,248,255,0.85)', false);
+  if (len(ship.vel) > 12) arrow(norm(ship.vel), 'rgba(111,217,138,0.8)', false);
+
+  if (ship.guide && altitudeOf(ship.pos) < WORLD.atmosphereTop * 1.6 && !ship.orbitAchieved) {
+    const h = guideHeading();
+    arrow({
+      x: up.x * Math.cos(h) + dr.x * Math.sin(h),
+      y: up.y * Math.cos(h) + dr.y * Math.sin(h),
+    }, 'rgba(240,181,88,0.75)', true);
+  }
+}
+
+function render() {
+  syncSize();
+  ctx.fillStyle = '#05070f';
+  ctx.fillRect(0, 0, W, H);
+
+  const cam = camera();
+  const pr = makeProjector(cam);
+
+  drawStars(cam);
+  if (cam.rotated) drawSky(cam);
+  drawGround(cam, pr);
+  drawPad(cam, pr);
+  drawOrbit(cam, pr);
+  drawShip(cam, pr);
+  if (cam.rotated) drawMarkers(cam, pr);
+}
+
+// ---------------------------------------------------------------------------
+// Readouts. Plain labels first, exact numbers always present.
+// ---------------------------------------------------------------------------
+const el = (id) => document.getElementById(id);
+
+function fmtAlt(m) {
+  if (Math.abs(m) < 1000) return `${Math.round(m)} m`;
+  return `${(m / 1000).toFixed(m < 100000 ? 2 : 1)} km`;
+}
+function fmtTime(s) {
+  if (s < 3600) return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const h = Math.floor(s / 3600);
+  return `${h}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+function updateHud() {
+  const alt = altitudeOf(ship.pos);
+  const up = norm(ship.pos);
+  el('alt').textContent = fmtAlt(alt);
+  el('spd').textContent = `${Math.round(len(ship.vel))} m/s`;
+  el('vspd').textContent = `${dot(ship.vel, up) >= 0 ? '+' : ''}${Math.round(dot(ship.vel, up))} m/s`;
+  const rho = density(alt);
+  el('qval').textContent = `${Math.round(0.5 * rho * dot(ship.vel, ship.vel))} Pa`;
+  el('met').textContent = fmtTime(ship.time);
+
+  const stage = activeStage();
+  const mass = totalMass();
+  let twr = 0;
+  if (stage && stage.prop > 0) {
+    twr = (enginePerformance(stage, alt).thrust) / (mass * WORLD.surfaceGravity);
+  }
+  el('twr').textContent = twr.toFixed(2);
+  const lit = ship.throttle > 0;
+  el('eng').textContent = lit ? 'running' : ship.engineOn ? 'dry' : 'off';
+  el('eng').style.color = lit ? 'var(--green)' : ship.engineOn ? 'var(--red)' : 'var(--dim)';
+  el('mass').textContent = `${Math.round(mass).toLocaleString()} kg`;
+  el('dvleft').textContent = `${Math.round(remainingDeltaV())} m/s`;
+  el('warp').textContent = `${ship.warp}x`;
+  const z = ship.mapView ? ship.mapZoom : ship.zoom;
+  el('zoomv').textContent = `${z < 1 ? z.toFixed(2) : z.toFixed(1)}x${ship.mapView ? ' map' : ''}`;
+
+  const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+  if (o.e < 1 && o.a > 0) {
+    el('apo').textContent = fmtAlt(apoapsis(o) - WORLD.radius);
+    const p = periapsis(o) - WORLD.radius;
+    el('peri').textContent = p < 0 ? `${fmtAlt(p)} (hits)` : fmtAlt(p);
+    el('peri').style.color = p > WORLD.atmosphereTop ? 'var(--green)'
+      : p < 0 ? 'var(--red)' : 'var(--ink)';
+    el('per').textContent = fmtTime(periodOf(o));
+  } else {
+    el('apo').textContent = 'escaping';
+    el('peri').textContent = '—';
+    el('per').textContent = '—';
+  }
+
+  let html = '';
+  for (let i = ship.active; i < ship.stages.length; i++) {
+    const s = ship.stages[i];
+    const f = (s.prop / s.propMax) * 100;
+    const colour = i === ship.active ? 'var(--cyan)' : 'rgba(126,186,240,.45)';
+    html += `<div class="row"><span class="k">${s.name}${i === ship.active ? ' *' : ''}</span>`
+      + `<span class="v">${Math.round(s.prop)} kg</span></div>`
+      + `<div class="bar"><div class="fill" style="width:${f}%;background:${colour}"></div></div>`;
+  }
+  el('stageList').innerHTML = html;
+}
+
+// ---------------------------------------------------------------------------
+// Banners and the debrief, which is where the teaching actually happens.
+// ---------------------------------------------------------------------------
+let flashUntil = 0;
+function showBanner(title, sub) {
+  const b = el('banner');
+  b.querySelector('h1').textContent = title;
+  b.querySelector('p').textContent = sub;
+  b.classList.toggle('show', Boolean(title));
+}
+function flash(msg) {
+  showBanner('', '');
+  const b = el('banner');
+  b.querySelector('h1').textContent = '';
+  b.querySelector('p').textContent = msg;
+  b.classList.add('show');
+  flashUntil = performance.now() + 1600;
+}
+
+function debrief(title, sub, success) {
+  const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
+  const orbitSpeed = Math.sqrt(WORLD.mu / (WORLD.radius + WORLD.parkingAltitude));
+  const dead = deadMassCarried();
+  const mass = totalMass();
+
+  // What the dead mass cost: the speed budget the remaining propellant would
+  // have bought if that empty hardware were not along for the ride.
+  let deadCost = 0;
+  const stage = activeStage();
+  if (dead > 0 && stage && stage.prop > 0) {
+    const m0 = mass, m1 = mass - stage.prop;
+    const now = stage.ispVac * G0 * Math.log(m0 / m1);
+    const without = stage.ispVac * G0 * Math.log((m0 - dead) / (m1 - dead));
+    deadCost = without - now;
+  }
+
+  const rows = [
+    ['Speed budget spent', `${Math.round(ship.dvSpent)} m/s`],
+    ['Still available', `${Math.round(remainingDeltaV())} m/s`],
+    ['Orbit needs', `${Math.round(orbitSpeed)} m/s of sideways speed`],
+    ['Worst air pressure', `${Math.round(ship.maxQ)} Pa`],
+    ['Climb time', fmtTime(ship.time)],
+  ];
+  if (success && o.e < 1) {
+    rows.push(['Orbit', `${fmtAlt(periapsis(o) - WORLD.radius)} by ${fmtAlt(apoapsis(o) - WORLD.radius)}`]);
+    rows.push(['Lap time', fmtTime(periodOf(o))]);
+  }
+
+  let note = '';
+  if (dead > 0) {
+    note = `You are still carrying ${Math.round(dead)} kg of empty hardware.`
+      + (deadCost > 1 ? ` Dropping it would have been worth about ${Math.round(deadCost)} m/s.` : '');
+  } else if (success) {
+    note = 'Nothing empty left aboard. That is as clean as this rocket gets.';
+  } else if (!success) {
+    note = `Reaching orbit is mostly about sideways speed, not height. `
+      + `Tip over earlier and follow the dashed guide.`;
+  }
+
+  el('debrief').innerHTML =
+    `<h2 style="color:${success ? 'var(--green)' : 'var(--red)'}">${title}</h2>`
+    + `<div class="sub">${sub}</div>`
+    + rows.map(([k, v]) =>
+        `<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('')
+    + (note ? `<div class="note">${note}</div>` : '')
+    + (success
+        ? `<button onclick="window.__dismiss()">Keep flying</button>`
+        : `<button onclick="window.__reset()">Fly again &nbsp;(R)</button>`);
+  el('debrief').classList.add('show');
+}
+window.__reset = reset;
+window.__dismiss = () => document.getElementById('debrief').classList.remove('show');
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+let last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  dt = Math.min(dt, 0.05);          // never let a stalled tab take a giant step
+
+  readInput(dt);
+  advance(dt);
+  render();
+  updateHud();
+
+  if (flashUntil && now > flashUntil) {
+    showBanner('', '');
+    flashUntil = 0;
+  }
+  requestAnimationFrame(frame);
+}
+
+stars = makeStars(220);
+bindViewControls(canvas);
+{
+  const panel = document.getElementById('viewctl');
+  if (panel) {
+    panel.addEventListener('click', (e) => {
+      const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
+      if (act === 'in') applyZoom(1.3);
+      else if (act === 'out') applyZoom(1 / 1.3);
+      else if (act === 'map') ship.mapView = !ship.mapView;
+      else if (act === 'home') resetView();
+    });
+  }
+}
+resize();
+reset();
+showBanner('', 'Press Space to ignite');
+flashUntil = performance.now() + 4000;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+name: tests
+
+# Runs on every push and pull request. The point is that a change which quietly
+# breaks the orbital mechanics, the canvas sizing or the steering is reported in
+# about a minute, rather than being found weeks later while playing.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22.6 or newer runs TypeScript directly, so there is no build step.
+          node-version: '22'
+
+      - name: Physics (37 assertions)
+        run: npm run test
+
+      - name: Canvas sizing
+        run: npm run verify:size
+
+      - name: Steering agrees with the drawing
+        run: npm run verify:steering
+
+      - name: Headless flight to orbit
+        run: npm run verify:flight
+
+      - name: Render coordinate audit
+        run: npm run verify:render

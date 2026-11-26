@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Build output and logs
+dist/
+build/
+*.log
+npm-debug.log*
+
+# Environment files: never commit these to a public repository
+.env
+.env.*
+*.pem
