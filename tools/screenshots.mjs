@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 /**
  * Renders the real page in headless Chrome at a set of flight states and saves
  * screenshots, so visual bugs are checked by looking rather than by reasoning
@@ -56,7 +57,7 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto('file://' + page_);
+await page.goto(pathToFileURL(page_).href);
 await page.waitForTimeout(300);
 
 // Freeze the simulation so each screenshot shows exactly the state we set.

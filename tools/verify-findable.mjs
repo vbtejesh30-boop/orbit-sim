@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 /**
  * The rocket must always be findable.
  *
@@ -20,7 +21,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const file = process.argv[2] || new URL('../docs/index.html', import.meta.url).pathname;
+const file = process.argv[2] || fileURLToPath(new URL('../docs/index.html', import.meta.url));
 const code = fs.readFileSync(file, 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 
 const noop = () => {};
