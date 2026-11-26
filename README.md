@@ -84,6 +84,13 @@ Five harnesses, all run by CI on every push:
 - **Render audit**: every coordinate handed to the canvas across a full ascent,
   both views, five zoom levels. Catches paths too large to rasterise, which
   browsers refuse silently and without an error.
+- **Ground coverage**: 28,000 screen points across 80 views, each checked
+  against the true geometry, so the drawn planet and every air layer must cover
+  exactly the right region. Fails on a polygon closed on the wrong side.
+
+Visual changes are also checked by eye: `node tools/screenshots.mjs` renders the
+real page in headless Chrome at fifteen states, because every visual bug so far
+passed a numeric check before anyone looked at it.
 
 ## Design decisions, and the numbers behind them
 

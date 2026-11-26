@@ -118,23 +118,35 @@ console.log(motionOk
   ? '\n  the ground moves the correct way at every position\n'
   : '\n  GROUND MOVES THE WRONG WAY: the world is drawn mirrored\n');
 
-// --- Is the right ground path used for each view? -------------------------
+// --- Does the drawn ground cover exactly the planet, in every view? --------
 const views = vm.runInContext(
   fs.readFileSync(new URL('./verify-view-probe.js', import.meta.url), 'utf8'),
   context,
 );
-console.log('\nGROUND PATH BY VIEW');
-let viewOk = true;
+let viewOk = true, checkedTotal = 0, wrongTotal = 0, farthestAll = 0;
+const failures = [];
 for (const v of views) {
-  viewOk = viewOk && v.ok;
-  const label = v.view === 'map'
-    ? `map, zoom ${v.zoom}`
-    : `flight, ${v.alt} m, zoom ${v.zoom}`;
-  console.log(`  ${label.padEnd(26)} planet ${String(v.planetPx).padStart(8)} px  ${v.used.padEnd(7)} ${v.ok ? 'ok' : 'WRONG'}`);
+  checkedTotal += v.checked;
+  wrongTotal += v.wrong;
+  farthestAll = Math.max(farthestAll, v.farthest);
+  if (v.wrong > 0 || v.farthest > 2000) {
+    viewOk = false;
+    failures.push(v);
+  }
+}
+const kinds = {};
+for (const v of views) kinds[v.kind] = (kinds[v.kind] || 0) + 1;
+console.log('\nGROUND COVERAGE BY VIEW');
+console.log(`  ${views.length / 2} views, planet and an air layer in each`);
+console.log(`  section kinds seen: ${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ')}`);
+console.log(`  ${checkedTotal} screen points checked against true geometry, ${wrongTotal} wrong`);
+console.log(`  farthest polygon point from screen centre: ${farthestAll} px`);
+for (const f of failures.slice(0, 8)) {
+  console.log(`    FAIL ${f.label} [${f.name}, ${f.kind}]: ${f.wrong}/${f.checked} wrong, farthest ${f.farthest} px`);
 }
 console.log(viewOk
-  ? '\n  each view uses a ground path that suits it\n'
-  : '\n  WRONG GROUND PATH: the map will draw a wedge\n');
+  ? '\n  the drawn ground matches the planet in every view\n'
+  : '\n  DRAWN GROUND DOES NOT MATCH THE PLANET\n');
 
 ok = ok && motionOk && viewOk;
 console.log(ok ? '  steering, world motion and ground paths all correct\n' : '  FAILED\n');

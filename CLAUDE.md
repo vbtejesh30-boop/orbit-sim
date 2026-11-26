@@ -92,16 +92,22 @@ Each of these cost real debugging time. Do not reintroduce them.
 - **Measuring the canvas once is not enough.** An embedded viewport can report
   zero at first paint, leaving the backing store small while CSS stretches the
   element, so drawing lands in a corner. `syncSize()` runs every frame.
-- **The ground was once drawn through a second, mirrored projection.** Every
-  screen coordinate must come from `pr.point()`. A hand-rolled version inside
-  `drawGround` had the sign of the horizontal term wrong, so the world slid the
-  wrong way under a vehicle flying downrange and the game read as flying
-  backwards, while thrust, velocity and the drawn rocket were all correct. It is
-  invisible in a screenshot: evenly spaced ground ticks mirror onto the same
-  pixels, so only motion reveals it. `groundPoint()` exists at module scope
-  precisely so `verify:steering` can follow one identified ground point across
-  two frames. Same lesson as `compile()`: one source of truth, or the copies
-  disagree.
+- **Every screen coordinate comes from `pr.point()`, and every round thing is
+  drawn by `discPolygon()`.** The renderer once had four separate geometry
+  paths: a circle, a sampled arc, a flat sky gradient by screen row, and ground
+  ticks at screen angles. Each disagreement became a visible bug: a mirrored
+  ground that made the game read as flying backwards, a wedge on the map, a flat
+  blue band across a round planet. They are now one path. `discPolygon()` does
+  standard viewport culling, building only the section of a planet-centred disc
+  that can be on screen, so nothing handed to the canvas is ever far off screen
+  at any zoom, in either view. Do not add a second way of drawing anything
+  round. Same lesson as `compile()`: one source of truth, or the copies disagree.
+- **Static checks cannot see motion bugs.** Evenly spaced ground ticks mirror
+  onto the same pixels, so a mirrored ground is invisible in a single frame.
+  `groundPoint()` sits at module scope so `verify:steering` can follow one
+  identified ground point across two frames. The same harness samples 28,000
+  screen points across 80 views and checks the drawn ground against the true
+  geometry; it fails on both the wrong-side closure and the original wedge.
 - **The rotated flight camera inverts handedness.** Putting local up at screen
   up necessarily sends the counter-clockwise perpendicular to screen left, so
   `downrange()` is the clockwise perpendicular and the orbit runs clockwise. If
@@ -112,6 +118,15 @@ Each of these cost real debugging time. Do not reintroduce them.
 
 - Run `npm run verify` before committing anything that touches `src/`. CI runs
   it on every push, but finding it locally is faster.
+- **Look at visual changes, do not reason about them.** Run
+  `node tools/screenshots.mjs` and open the images in `/tmp/shots`. It renders
+  the real page in headless Chrome at fifteen flight and map states. Every
+  visual bug in this project's history (the invisible planet, drawing into a
+  corner, the mirrored ground, the map wedge, ground missing for most of the
+  climb) passed a numeric check before anyone looked. Playwright is not a
+  project dependency; the tool says so if it is missing.
+- When you write a test for a bug, break the code on purpose and confirm the
+  test fails. Two early tests in this repository passed with the bug present.
 - `docs/index.html` is served by GitHub Pages and is deliberately one
   self-contained file with no external assets, which is also what keeps the
   future Capacitor path simple.

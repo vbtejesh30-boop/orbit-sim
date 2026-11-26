@@ -704,15 +704,17 @@ function readInput(dt) {
 // The planet is 637 km across and the rocket is 25 m long, so the two cannot be
 // drawn in the same coordinate space. At launch zoom the planet's radius is over
 // a million pixels, which browsers will not rasterise: they draw nothing at all
-// and report no error. So close to the ground the surface is sampled across the
-// visible arc only, and the view is rotated to put local vertical at screen up.
+// and report no error.
+//
+// So every round thing (the planet, and each layer of air) is drawn by the same
+// viewport culling: only the section that can be on screen is ever built. There
+// is one geometry path and one projector for every view, zoom and rotation.
+// Earlier versions had four separate paths, and each disagreement between them
+// became a visible bug.
 // ---------------------------------------------------------------------------
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0, DPR = 1;
-
-/** Beyond this many pixels a circle stops being drawable, so sample it instead. */
-const SAFE_RADIUS_PX = 20000;
 
 /**
  * Measures the canvas and resizes its backing store to match. Called every frame
@@ -760,32 +762,60 @@ function camera() {
   const r = len(ship.pos);
   const alt = Math.max(0, r - WORLD.radius);
   if (ship.mapView) {
+    // The map centres on the planet, as orbital maps do, framing the whole
+    // orbit. Drag to pan. Centring on the vehicle instead meant zooming in
+    // showed empty space with the planet off screen.
     const o = elementsFromState(ship.pos, ship.vel, WORLD.mu);
     let far = WORLD.radius * 1.35;
     if (o.e < 1 && o.a > 0) far = Math.max(far, apoapsis(o) * 1.12);
     else far = Math.max(far, r * 1.3);
     const base = (far * 2) / Math.max(200, Math.min(W, H));
+    // Zooming in heads toward the vessel: centred on the planet at 1x, on the
+    // vessel by 4x. Staying on the planet's centre meant zooming showed nothing
+    // but solid ground.
+    const t = clamp(Math.log(ship.mapZoom) / Math.log(4), 0, 1);
+    const k = t * t * (3 - 2 * t);
     return {
-      mpp: clamp(base / ship.mapZoom, 20, 400000),
+      mpp: clamp(base / ship.mapZoom, 2, 400000),
       alpha: 0, rotated: false,
+      focus: { x: ship.pos.x * k, y: ship.pos.y * k },
       cx: W / 2 + ship.pan.x, cy: H / 2 + ship.pan.y,
     };
   }
-  const base = 0.42 * Math.pow(1 + alt / 900, 1.58);
+  // Flight: keep the ground in view all the way up. The ground sits about three
+  // quarters of the way from the vehicle to the bottom of the screen, so the
+  // view widens as altitude grows. The old curve left the ground off screen
+  // from about 1 km to 13 km, which is most of the climb.
+  const cy = H * 0.62;
+  const room = Math.max(60, (H - cy) * 0.72);
+  const base = Math.max(0.25, (alt + 40) / room);
   return {
-    mpp: clamp(base / ship.zoom, 0.06, 12000),
+    mpp: clamp(base / ship.zoom, 0.02, 12000),
     alpha: Math.PI / 2 - Math.atan2(ship.pos.y, ship.pos.x),
-    cx: W / 2, cy: H * 0.62, rotated: true,
+    rotated: true,
+    focus: ship.pos,
+    cx: W / 2, cy,
   };
 }
 
+/**
+ * The one projector. Every screen coordinate in the game comes from `point`,
+ * and `unpoint` is its exact inverse, used to work out what part of the world
+ * is on screen.
+ */
 function makeProjector(cam) {
   const ca = Math.cos(cam.alpha), sa = Math.sin(cam.alpha);
-  const rot = (v) => cam.rotated ? { x: v.x * ca - v.y * sa, y: v.x * sa + v.y * ca } : v;
+  const rot = (v) => ({ x: v.x * ca - v.y * sa, y: v.x * sa + v.y * ca });
+  const unrot = (v) => ({ x: v.x * ca + v.y * sa, y: -v.x * sa + v.y * ca });
+  const f = cam.focus;
   return {
     point: (p) => {
-      const rel = rot({ x: p.x - ship.pos.x, y: p.y - ship.pos.y });
+      const rel = rot({ x: p.x - f.x, y: p.y - f.y });
       return { x: cam.cx + rel.x / cam.mpp, y: cam.cy - rel.y / cam.mpp };
+    },
+    unpoint: (s) => {
+      const rel = unrot({ x: (s.x - cam.cx) * cam.mpp, y: (cam.cy - s.y) * cam.mpp });
+      return { x: rel.x + f.x, y: rel.y + f.y };
     },
     dir: (v) => { const d = rot(v); return { x: d.x, y: -d.y }; },
   };
@@ -808,17 +838,125 @@ function drawStars(cam) {
   ctx.restore();
 }
 
-/** Blue near the ground, fading to black as the air thins. */
-function drawSky(cam) {
-  const alt = Math.max(0, len(ship.pos) - WORLD.radius);
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  for (let i = 0; i <= 4; i++) {
-    const a = alt + (cam.cy - (i / 4) * H) * cam.mpp;
-    const d = density(Math.max(0, a)) / WORLD.surfaceDensity;
-    g.addColorStop(i / 4, 'rgba(86,150,220,' + (Math.pow(d, 0.42) * 0.5).toFixed(3) + ')');
+/**
+ * The part of a planet-centred disc that can be on screen, as a closed polygon
+ * in screen coordinates.
+ *
+ * Standard viewport culling. Find the world point at the centre of the screen
+ * and a circle around it large enough to enclose the whole screen. The visible
+ * part of the disc is the disc intersected with that circle: an arc of the
+ * disc's own edge, closed by an arc of the enclosing circle on the side facing
+ * the planet's centre. Every point lies on or inside the enclosing circle, so
+ * nothing handed to the canvas is ever far off screen, at any zoom, in either
+ * view, at any rotation.
+ *
+ * kind is 'none' (no disc on screen), 'screen' (the disc covers the screen),
+ * 'whole' (the entire disc fits) or 'partial'. The first `edge` points lie on
+ * the disc's real edge, which is what gets outlined.
+ */
+const CULL_MARGIN = 60;
+
+function discPolygon(cam, pr, radius) {
+  const C = pr.unpoint({ x: W / 2, y: H / 2 });
+  const D = (Math.hypot(W, H) / 2 + CULL_MARGIN) * cam.mpp;
+  const dC = len(C);
+
+  if (dC - D >= radius) return { kind: 'none', points: [], edge: 0 };
+  if (dC + D <= radius) {
+    const m = CULL_MARGIN;
+    return {
+      kind: 'screen', edge: 0,
+      points: [{ x: -m, y: -m }, { x: W + m, y: -m }, { x: W + m, y: H + m }, { x: -m, y: H + m }],
+    };
   }
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+
+  const onDisc = (a) => pr.point({ x: Math.cos(a) * radius, y: Math.sin(a) * radius });
+  const pxPerRad = radius / cam.mpp;
+
+  if (dC + radius <= D) {
+    const n = clamp(Math.ceil((TAU * pxPerRad) / 6), 24, 720);
+    const points = [];
+    for (let i = 0; i < n; i++) points.push(onDisc((i / n) * TAU));
+    return { kind: 'whole', points, edge: n };
+  }
+
+  // The disc's edge crosses the enclosing circle at phiC +/- half.
+  const phiC = Math.atan2(C.y, C.x);
+  const cosHalf = dC > 1e-9 ? (radius * radius + dC * dC - D * D) / (2 * radius * dC) : -1;
+  const half = Math.acos(clamp(cosHalf, -1, 1));
+
+  const n = clamp(Math.ceil((2 * half * pxPerRad) / 5), 12, 900);
+  const points = [];
+  for (let i = 0; i <= n; i++) points.push(onDisc(phiC - half + (2 * half * i) / n));
+  const edge = points.length;
+
+  // Close along the enclosing circle, through the side facing the planet centre.
+  const wrap = (a) => ((a % TAU) + TAU) % TAU;
+  const bEnd = Math.atan2(Math.sin(phiC + half) * radius - C.y, Math.cos(phiC + half) * radius - C.x);
+  const bStart = Math.atan2(Math.sin(phiC - half) * radius - C.y, Math.cos(phiC - half) * radius - C.x);
+  const bCentre = Math.atan2(-C.y, -C.x);
+  const ccw = wrap(bStart - bEnd);
+  const sweep = wrap(bCentre - bEnd) < ccw ? ccw : ccw - TAU;
+  const m = clamp(Math.ceil(Math.abs(sweep) * 20), 6, 140);
+  for (let i = 1; i < m; i++) {
+    const b = bEnd + (sweep * i) / m;
+    points.push(pr.point({ x: C.x + Math.cos(b) * D, y: C.y + Math.sin(b) * D }));
+  }
+  return { kind: 'partial', points, edge };
+}
+
+function tracePolygon(points) {
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Nested layers of translucent blue, densest at the ground, each cut to its
+ * visible section exactly like the planet. The sky this replaces was a flat
+ * gradient by screen row, which painted a level band straight across a round
+ * planet once it was small enough to see as a circle.
+ *
+ * Layer opacities are chosen so that stacking them reproduces the target
+ * opacity at each altitude, which follows air density.
+ */
+const SKY_LAYERS = (() => {
+  const N = 40, peak = 0.5;
+  const k = 0.42 / WORLD.scaleHeight;          // opacity tracks density^0.42
+  const layers = [];
+  let prev = 0;
+  for (let j = 1; j <= N; j++) {
+    const target = (peak * j) / N;
+    layers.push({
+      h: Math.min(WORLD.atmosphereTop, Math.log(peak / target) / k),
+      alpha: 1 - (1 - target) / (1 - prev),
+    });
+    prev = target;
+  }
+  return layers;
+})();
+
+function drawAtmosphere(cam, pr) {
+  ctx.save();
+  ctx.fillStyle = 'rgb(86,150,220)';
+  // A faint halo out to the very top of the air, so the limb reads from orbit.
+  const halo = discPolygon(cam, pr, WORLD.radius + WORLD.atmosphereTop);
+  if (halo.kind !== 'none') {
+    ctx.globalAlpha = 0.035;
+    tracePolygon(halo.points);
+    ctx.fill();
+  }
+  for (const layer of SKY_LAYERS) {
+    const d = discPolygon(cam, pr, WORLD.radius + layer.h);
+    if (d.kind === 'none') continue;
+    ctx.globalAlpha = layer.alpha;
+    tracePolygon(d.points);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 /**
@@ -841,90 +979,57 @@ function groundPoint(pr, psi, radius, th) {
 }
 
 /**
- * Draws the planet. Returns which path it took, so a test can assert the choice.
- *
- * The sampled-arc path only makes sense for the rotated flight camera: it closes
- * its polygon off the bottom of the screen, which is only "underground" when
- * local vertical points up the screen. On the unrotated map that drew a wedge,
- * so the map always uses the circle.
+ * The planet, through the same culled-disc path as the air. Returns the kind of
+ * section it drew, which the view test uses.
  */
 function drawGround(cam, pr) {
-  const r = len(ship.pos);
   const Rp = WORLD.radius;
-  const rPx = Rp / cam.mpp;
+  const disc = discPolygon(cam, pr, Rp);
+  if (disc.kind === 'none') return disc.kind;
 
-  if (!cam.rotated || rPx < SAFE_RADIUS_PX) {
-    const o = pr.point({ x: 0, y: 0 });
-    const atmPx = (Rp + WORLD.atmosphereTop) / cam.mpp;
-    const grad = ctx.createRadialGradient(o.x, o.y, rPx, o.x, o.y, atmPx);
-    grad.addColorStop(0, 'rgba(92,158,224,0.40)');
-    grad.addColorStop(0.5, 'rgba(70,126,198,0.15)');
-    grad.addColorStop(1, 'rgba(60,110,180,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath(); ctx.arc(o.x, o.y, atmPx, 0, TAU); ctx.fill();
-
-    ctx.fillStyle = '#17243b';
-    ctx.beginPath(); ctx.arc(o.x, o.y, rPx, 0, TAU); ctx.fill();
-    ctx.strokeStyle = 'rgba(126,186,240,0.5)';
-    ctx.lineWidth = 1.3;
-    ctx.beginPath(); ctx.arc(o.x, o.y, rPx, 0, TAU); ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(126,186,240,0.18)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 0; i < 72; i++) {
-      const a = (i / 72) * TAU;
-      const inner = Rp - (i % 3 === 0 ? 11000 : 5000);
-      ctx.moveTo(o.x + Math.cos(a) * inner / cam.mpp, o.y + Math.sin(a) * inner / cam.mpp);
-      ctx.lineTo(o.x + Math.cos(a) * Rp / cam.mpp, o.y + Math.sin(a) * Rp / cam.mpp);
-    }
-    ctx.stroke();
-    return 'circle';
-  }
-
-  // Close in: sample only the arc of surface that can actually be on screen.
-  const psi = Math.atan2(ship.pos.y, ship.pos.x);
-  const onSurface = (radius, th) => groundPoint(pr, psi, radius, th);
-
-  const half = (W / 2 + 80) * cam.mpp;
-  const thetaMax = Math.asin(Math.min(0.9999, half / Rp));
-  const N = 150;
-  const trace = (radius) => {
-    for (let i = 0; i <= N; i++) {
-      const th = -thetaMax + (2 * thetaMax * i) / N;
-      const p = onSurface(radius, th);
-      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
-    }
-  };
-
-  ctx.beginPath(); trace(Rp);
-  ctx.lineTo(W + 140, H + 240);
-  ctx.lineTo(-140, H + 240);
-  ctx.closePath();
   ctx.fillStyle = '#17243b';
+  tracePolygon(disc.points);
   ctx.fill();
 
-  ctx.beginPath(); trace(Rp);
-  ctx.strokeStyle = 'rgba(126,186,240,0.55)';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
+  // Outline the planet's real edge only, never the off-screen closing arc.
+  if (disc.edge > 1) {
+    ctx.strokeStyle = 'rgba(126,186,240,0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < disc.edge; i++) {
+      const p = disc.points[i];
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    if (disc.kind === 'whole') ctx.closePath();
+    ctx.stroke();
+  }
+  if (disc.kind === 'screen') return disc.kind;   // the edge itself is off screen
 
-  // Ticks on the ground, so climbing and moving downrange are both visible.
+  // Ground ticks at fixed world angles through the shared projector, so the
+  // surface visibly slides past as the vehicle moves, in every view.
+  let lo = 0, hi = TAU;
+  if (disc.kind === 'partial') {
+    const C = pr.unpoint({ x: W / 2, y: H / 2 });
+    const D = (Math.hypot(W, H) / 2 + CULL_MARGIN) * cam.mpp;
+    const dC = len(C);
+    const half = Math.acos(clamp((Rp * Rp + dC * dC - D * D) / (2 * Rp * Math.max(dC, 1e-9)), -1, 1));
+    const phiC = Math.atan2(C.y, C.x);
+    lo = phiC - half;
+    hi = phiC + half;
+  }
   const step = Math.max(2e-5, (cam.mpp * 55) / Rp);
-  const kStart = Math.ceil((psi - thetaMax) / step);
-  const kEnd = Math.floor((psi + thetaMax) / step);
   const depth = Math.min(20000, Math.max(6, cam.mpp * 14));
   ctx.strokeStyle = 'rgba(126,186,240,0.22)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let k = kStart; k <= kEnd && k - kStart < 500; k++) {
-    const th = k * step - psi;
-    const a = onSurface(Rp, th);
-    const b = onSurface(Rp - depth, th);
+  const kStart = Math.ceil(lo / step), kEnd = Math.floor(hi / step);
+  for (let k = kStart; k <= kEnd && k - kStart < 720; k++) {
+    const a = groundPoint(pr, 0, Rp, k * step);
+    const b = groundPoint(pr, 0, Rp - depth, k * step);
     ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
   }
   ctx.stroke();
-  return 'arc';
+  return disc.kind;
 }
 
 function drawPad(cam, pr) {
@@ -950,8 +1055,10 @@ function drawOrbit(cam, pr) {
     pts.push({ p: pr.point(st.pos), inside: len(st.pos) < WORLD.radius });
   }
   ctx.lineWidth = 1.3;
+  const far = (q) => Math.abs(q.x) > 60000 || Math.abs(q.y) > 60000;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
+    if (far(a.p) || far(b.p)) continue;
     ctx.strokeStyle = (a.inside || b.inside) ? 'rgba(239,109,109,0.5)' : 'rgba(95,211,224,0.6)';
     ctx.beginPath();
     ctx.moveTo(a.p.x, a.p.y);
@@ -972,21 +1079,38 @@ function drawOrbit(cam, pr) {
   if (periapsis(o) > WORLD.radius) mark(0, 'rgba(111,217,138,0.95)', 'low');
 }
 
+/** Length of the drawn vehicle in metres: nose cone, stages and engine bell. */
+const NOSE_LEN = 5.2, BELL_LEN = 2.8;
+function drawnLength() {
+  return NOSE_LEN + ship.stages.slice(ship.active).reduce((s, x) => s + x.length, 0) + BELL_LEN;
+}
+
+/** The middle of the drawn vehicle, which the direction markers radiate from. */
+function shipVisualCentre(pr) {
+  const d = thrustDirection();
+  const half = drawnLength() / 2;
+  return pr.point({ x: ship.pos.x + d.x * half, y: ship.pos.y + d.y * half });
+}
+
 function drawShip(cam, pr) {
   const stagesLeft = ship.stages.slice(ship.active);
-  const totalLen = stagesLeft.reduce((s, x) => s + x.length, 0) + 4;
+  const totalLen = drawnLength();
+
+  // Where the projector puts the ship: the screen centre in flight, its real
+  // position on the map.
+  const at = pr.point(ship.pos);
 
   if (totalLen / cam.mpp < 10) {
     ctx.fillStyle = '#f4f8ff';
-    ctx.beginPath(); ctx.arc(cam.cx, cam.cy, 3.4, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(at.x, at.y, 3.4, 0, TAU); ctx.fill();
     ctx.strokeStyle = 'rgba(244,248,255,0.4)';
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cam.cx, cam.cy, 7, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(at.x, at.y, 7, 0, TAU); ctx.stroke();
     return;
   }
 
   ctx.save();
-  ctx.translate(cam.cx, cam.cy);
+  ctx.translate(at.x, at.y);
   if (cam.rotated) {
     // Local vertical is already screen up, so heading alone tilts the rocket.
     ctx.rotate(ship.heading);
@@ -997,7 +1121,9 @@ function drawShip(cam, pr) {
   }
 
   const S = 1 / cam.mpp;
-  let y = -(totalLen / 2) * S;
+  // The vehicle's position is its base, so it stands on the pad rather than
+  // being drawn centred on that point and half buried.
+  let y = -totalLen * S;
 
   // A flat silhouette reads as a brick, so each section gets a rounded shading
   // gradient across its width and the booster gets fins.
@@ -1011,7 +1137,7 @@ function drawShip(cam, pr) {
   };
 
   // Nose cone, curved rather than a plain triangle.
-  const capW = 2.4 * S, capH = 5.2 * S;
+  const capW = 2.4 * S, capH = NOSE_LEN * S;
   ctx.fillStyle = shade(capW, '#8fa2ba', '#dce6f5', '#f2f7ff');
   ctx.beginPath();
   ctx.moveTo(0, y);
@@ -1062,7 +1188,7 @@ function drawShip(cam, pr) {
         ctx.fill();
       }
       // Engine bell.
-      const nz = 2.8 * S;
+      const nz = BELL_LEN * S;
       ctx.fillStyle = shade(w, '#45546b', '#7d8fa6', '#9eb0c6');
       ctx.beginPath();
       ctx.moveTo(-w / 2.8, y);
@@ -1098,7 +1224,10 @@ function drawShip(cam, pr) {
 function drawMarkers(cam, pr) {
   const up = norm(ship.pos);
   const dr = downrange(up);
-  const radius = 52;
+  const at = shipVisualCentre(pr);
+  // Start past the end of the drawn vehicle and run well beyond it, at any zoom.
+  const inner = Math.max(20, drawnLength() / cam.mpp / 2 + 6);
+  const radius = Math.max(52, inner + 32);
 
   const arrow = (worldDir, colour, dashed) => {
     const d = pr.dir(worldDir);
@@ -1107,13 +1236,13 @@ function drawMarkers(cam, pr) {
     ctx.lineWidth = 1.6;
     ctx.setLineDash(dashed ? [3, 3] : []);
     ctx.beginPath();
-    ctx.moveTo(cam.cx + (d.x / m) * 20, cam.cy + (d.y / m) * 20);
-    ctx.lineTo(cam.cx + (d.x / m) * radius, cam.cy + (d.y / m) * radius);
+    ctx.moveTo(at.x + (d.x / m) * inner, at.y + (d.y / m) * inner);
+    ctx.lineTo(at.x + (d.x / m) * radius, at.y + (d.y / m) * radius);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = colour;
     ctx.beginPath();
-    ctx.arc(cam.cx + (d.x / m) * radius, cam.cy + (d.y / m) * radius, 2.6, 0, TAU);
+    ctx.arc(at.x + (d.x / m) * radius, at.y + (d.y / m) * radius, 2.6, 0, TAU);
     ctx.fill();
   };
 
@@ -1138,7 +1267,7 @@ function render() {
   const pr = makeProjector(cam);
 
   drawStars(cam);
-  if (cam.rotated) drawSky(cam);
+  drawAtmosphere(cam, pr);
   drawGround(cam, pr);
   drawPad(cam, pr);
   drawOrbit(cam, pr);
@@ -1191,10 +1320,20 @@ function updateHud() {
   if (o.e < 1 && o.a > 0) {
     el('apo').textContent = fmtAlt(apoapsis(o) - WORLD.radius);
     const p = periapsis(o) - WORLD.radius;
-    el('peri').textContent = p < 0 ? `${fmtAlt(p)} (hits)` : fmtAlt(p);
+    // Below ground is just "hits ground". A negative altitude means nothing to a
+    // player, and a straight-down path comes out of the formula as a degenerate
+    // ellipse whose low point is the planet's core: about -637 km.
+    el('peri').textContent = p < 0 ? 'hits ground' : fmtAlt(p);
     el('peri').style.color = p > WORLD.atmosphereTop ? 'var(--green)'
       : p < 0 ? 'var(--red)' : 'var(--ink)';
-    el('per').textContent = fmtTime(periodOf(o));
+    el('per').textContent = p < 0 ? '—' : fmtTime(periodOf(o));
+  } else if (o.a > 0) {
+    // Bound, but with no sideways speed: a straight up-and-down path. The orbit
+    // formula reports eccentricity 1 here, which does not mean escaping.
+    el('apo').textContent = fmtAlt(2 * o.a - WORLD.radius);
+    el('peri').textContent = 'hits ground';
+    el('peri').style.color = 'var(--red)';
+    el('per').textContent = '—';
   } else {
     el('apo').textContent = 'escaping';
     el('peri').textContent = '—';
