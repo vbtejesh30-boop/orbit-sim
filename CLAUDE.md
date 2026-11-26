@@ -1,0 +1,104 @@
+# Orbit Sim
+
+A 2D orbital mechanics game that teaches rocket design by making you fly it.
+Players 13 and over. Free, no accounts, no personal data, offline-capable.
+
+See @README.md for the project overview and @package.json for the commands.
+
+## Commands
+
+```bash
+npm test            # 37 physics assertions
+npm run verify      # every check: physics, sizing, steering, flight, render audit
+```
+
+Needs Node 22.6+, which runs TypeScript directly. There is no build step and no
+dependencies. Do not add a bundler, a framework or a dependency without asking.
+
+## Two architectural rules
+
+These are the load-bearing decisions. Do not work around either one.
+
+**1. Coasting is analytic, thrust is numerical.** While the vehicle coasts in
+vacuum, its position comes from Keplerian elements solved directly
+(`src/orbit.ts`), so orbits never decay and time warp introduces no error:
+measured drift is 0.002 mm after 2000 orbits. Numerical integration (velocity
+Verlet, `src/flight.ts`) runs only while thrust or atmospheric drag acts. Never
+integrate a coasting orbit, and never switch the integrator to RK4 "for
+accuracy": RK4 is not symplectic and its energy error grows.
+
+**2. `compile()` is the only place vehicle performance is derived.**
+`src/rocket.ts`. The simulation and every number shown to the player both read
+from it, so a player who works out delta-v by hand from the masses and Isp the
+game displays always gets the same answer the game does. A test asserts this to
+machine precision. Never compute thrust, mass, stage delta-v or burn time
+anywhere else, and never let the UI hold its own copy of a figure.
+
+Specific impulse for multiple engines is flow-weighted:
+`sum(thrust) / sum(thrust / Isp)`. A naive average is wrong and the test suite
+catches it.
+
+## Design decisions not to silently reverse
+
+- **World is 1:10 scale, Earth surface gravity.** This is configuration in
+  `src/world.ts`, not code. Ascent costs about 3600 m/s against 2373 m/s of
+  orbital speed. Chosen after simulating scales from 1:1 to 1:20.
+- **Staging is not forced by physics, and cannot be.** A single stage with
+  realistic tanks tops out near 6672 m/s, far above what orbit needs here.
+  Forcing it would need tanks weighing 42% of their propellant, which teaches
+  the wrong intuition. It is forced by payload mass against what one stack can
+  hold, and by the Moon mission at 7400 m/s. A player who fits a single stage
+  inside the constraints has done real engineering: never treat that as a wrong
+  answer.
+- **Engine figures stay honest.** The aerospike gets 282 s at sea level,
+  matching the sea-level bell, and 348 s in vacuum, matching the vacuum bell. It
+  beats neither at its own optimum. Its whole advantage is the Isp curve between
+  them (`ispCurveExponent`), which is what altitude compensation physically is.
+  Do not inflate endpoint numbers to make a part feel better.
+- **Plain language first, real terms second.** Show "speed budget", reveal
+  "delta-v" afterwards. Same for high point / apoapsis, liftoff power /
+  thrust-to-weight, gravity zone / sphere of influence.
+- **Numbers are always available, never required.** Bars by default, exact
+  figures one tap away. Never force a player to read a number to play.
+- **Warn, do not block.** Only a physically impossible design is rejected. A
+  rocket with no steering, no shield or a silly layout gets a dismissible
+  warning and is allowed to fly. Teaching happens in the post-flight debrief,
+  not by preventing the mistake.
+- **Renderer is Canvas 2D.** Do not port to WebGL, PixiJS or a game framework
+  without asking. Glow can be added later as a single post-process pass.
+- **Privacy.** No accounts, no login, no chat, no location, no ad SDKs, no
+  third-party analytics. Progress saves locally. Aggregate counters only, with
+  no personal identifiers.
+- **Polish comes after the builder.** Particles, sound and art are deferred on
+  purpose. Do not spend effort styling UI that the builder will restructure.
+
+## Traps this codebase has already hit
+
+Each of these cost real debugging time. Do not reintroduce them.
+
+- **A stationary vehicle has eccentricity 1 and an infinite apoapsis.** True and
+  useless. Any autopilot, readout or orbit check must treat a non-elliptical
+  orbit as "not yet orbital", or it will cut the engine on the launch pad.
+- **Browsers silently refuse to rasterise very large canvas paths.** At launch
+  zoom the planet's radius is over a million pixels, and the whole frame draws
+  nothing with no error raised. Close to the ground the surface is sampled
+  across only the visible arc. `tools/verify-render.mjs` audits every coordinate
+  and fails past 100,000 px. Keep it passing.
+- **Measuring the canvas once is not enough.** An embedded viewport can report
+  zero at first paint, leaving the backing store small while CSS stretches the
+  element, so drawing lands in a corner. `syncSize()` runs every frame.
+- **The rotated flight camera inverts handedness.** Putting local up at screen
+  up necessarily sends the counter-clockwise perpendicular to screen left, so
+  `downrange()` is the clockwise perpendicular and the orbit runs clockwise. If
+  you touch the camera, run `npm run verify:steering`, which checks the thrust
+  vector and the drawn rocket agree at six positions around the planet.
+
+## Working practice
+
+- Run `npm run verify` before committing anything that touches `src/`. CI runs
+  it on every push, but finding it locally is faster.
+- `docs/index.html` is served by GitHub Pages and is deliberately one
+  self-contained file with no external assets, which is also what keeps the
+  future Capacitor path simple.
+- Build in vertical slices, each one playable end to end. Current slice: the
+  parts data model. The builder UI is the next and riskiest piece.
