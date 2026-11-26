@@ -69,6 +69,13 @@ catches it.
   rocket with no steering, no shield or a silly layout gets a dismissible
   warning and is allowed to fly. Teaching happens in the post-flight debrief,
   not by preventing the mistake.
+- **Touch and keyboard are equal.** Every action goes through the actions
+  layer and must have both an on-screen control and a keyboard shortcut. Use
+  Pointer Events, never a mouse-only or touch-only handler. No hover-only
+  information, no right-click, no two-key combinations. The on-screen controls
+  are a separate layer from the HUD and hide independently of it. Every change
+  that adds or alters input must work both ways before it is done. Full rules in
+  `DESIGN.md` section 5.
 - **Renderer is Canvas 2D.** Do not port to WebGL, PixiJS or a game framework
   without asking. Glow can be added later as a single post-process pass.
 - **Privacy.** No accounts, no login, no chat, no location, no ad SDKs, no
@@ -124,6 +131,8 @@ Each of these cost real debugging time. Do not reintroduce them.
 
 ## Working practice
 
+- Test every input change with both keyboard and pointer, through the real
+  handlers, never by calling functions behind them.
 - Run `npm run verify` before committing anything that touches `src/`. CI runs
   it on every push, but finding it locally is faster.
 - **Look at visual changes, do not reason about them.** Run

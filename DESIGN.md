@@ -113,7 +113,110 @@ Crash rule: landing speed threshold. No structural failure in v1.
 
 ---
 
-## 5. Missions
+## 5. Controls and input
+
+**Touch first, keyboard equal.** The game is designed so it is fully playable
+with a thumb, and every on-screen control also has a keyboard shortcut. Neither
+is a port of the other. The precedent is the genre itself: KSP's first console
+release was a keyboard design squeezed onto a pad and had to be rewritten from
+the ground up, while Spaceflight Simulator was built for phones and moved to PC
+without trouble. Adding shortcuts to a touch design is cheap; the reverse is a
+rewrite.
+
+**Parity, both ways.** No action may exist only as a key, and none only as a
+touch control. A new feature is not done until it has both.
+
+| Action | Keyboard | Touch | Mouse |
+|---|---|---|---|
+| Turn left / right | A / D (hold) | left / right buttons (hold) | buttons |
+| Engine on / off | Space (latches) | engine button (latches) | button |
+| Stage | S | stage button | button |
+| Zoom | + / - | pinch | wheel |
+| Pan the map | arrow keys | one-finger drag | drag |
+| Find the rocket | F | edge arrow or find button | click arrow or button |
+| Map view | M | map button | button |
+| Time warp | , / . | warp control, one tap deep | control |
+| Show or hide the controls | H | settings | settings |
+| Reset the view | 0 | button, one tap deep | button |
+| Autopilot guide on / off | G | button, one tap deep | button |
+| Restart the flight | R | button, one tap deep, with confirm | button |
+
+These are the demo's current keys, kept so nothing a player has learned
+changes. Reset view, autopilot guide and restart are key-only today and break
+the parity rule; they get on-screen controls when the actions layer lands.
+Restart asks for confirmation on touch because it is easy to hit by accident.
+Arrow-key panning and H are new. The builder's shortcuts get added to this
+table as they are designed; the rule is that every row has every column.
+
+**One actions layer.** Input never reaches game logic directly. Each device has
+a small table mapping its inputs to named actions (`turnLeft`, `engineToggle`,
+`stage`, `zoom`, ...), and the game reads only actions. Adding a device means
+adding a table. Two consequences:
+
+- Actions carry a value from -1 to 1, not just on or off, so a gamepad stick or
+  a future steering slider can turn gently without changing game code. A key or
+  a button simply sends 1.
+- Mouse, touch and pen go through Pointer Events, one handler for all three.
+  Never write a mouse-only or a touch-only handler.
+
+The current demo reads keys directly. It moves behind the actions layer at the
+start of slice 2, before the builder adds more input.
+
+**Touch constraints that apply to every screen.**
+
+- Nothing shown only on hover. Anything a tooltip says must also open on tap.
+- No right-click. Use long-press or a visible button.
+- No combinations that need two keys or two fingers at once (pinch excepted).
+- Touch targets at least 44 CSS px, with space between them.
+- Keep the centre clear: the rocket lives there. Controls go in the bottom
+  corners, where thumbs rest in landscape.
+- Landscape is the primary layout for flight. The builder should also work in
+  portrait.
+
+**Flight layout.** Four controls always on screen: turn left and turn right in
+one corner, engine and stage in the other. Map, time warp and the numbers panel
+sit one tap deep. Zoom has no button because pinch and wheel cover it. The find
+arrow appears only when the rocket is off screen.
+
+**Builder layout.** Tap-to-attach works identically with a mouse. Rotate,
+mirror and remove appear as buttons on the selected part, each with a shortcut.
+On a narrow screen the parts list slides in from the side instead of staying
+open, because the list and the rocket compete for the same space.
+
+**The on-screen controls are their own layer, separate from the HUD.** Hiding
+one never hides the other: a player can hide the buttons and keep every readout,
+or hide the readouts and keep the buttons. The controls setting has three
+states, saved locally:
+
+- **Auto** (default): hidden on a device with no touchscreen, shown on the first
+  touch.
+- **Always shown.**
+- **Hidden.**
+
+A touch player must never be stranded: while the controls are hidden, a touch
+anywhere shows a small restore button in the corner for a few seconds. On a
+keyboard, H toggles them.
+
+**Future transitions, planned for now so none of them is a rewrite.**
+
+- **Gamepad.** A third table for the Gamepad API. The analogue action values
+  above are what make this cheap.
+- **Phone or tablet app via Capacitor.** The same web code. Layout must respect
+  notches and rounded corners (CSS `env(safe-area-inset-*)`), and buttons must
+  not sit under the system gesture bar.
+- **Any screen size.** `syncSize()` already handles resizing; layout should
+  respond to aspect ratio rather than to a device list.
+- **Remappable keys.** Cheap because keys already live in one table. Worth doing
+  for accessibility once the controls settle.
+
+**Testing.** Every input change is checked with both keyboard and pointer, as
+`verify:findable` already does by driving the real handlers. Once the actions
+table exists, a parity check fails if any action lacks a key or an on-screen
+control.
+
+---
+
+## 6. Missions
 
 Objectives check the **outcome**, never the method. A player who fits a single
 stage inside the constraints has done real engineering and gets a medal, not a
@@ -170,7 +273,7 @@ teaching), plus tier 5 with the ion and nuclear engines.
 
 ---
 
-## 6. Clearance tiers
+## 7. Clearance tiers
 
 Narrative: you are a startup receiving grants, with clearance for certain tiers
 of parts. This motivates the unlock system better than "not unlocked yet".
@@ -185,7 +288,7 @@ of parts. This motivates the unlock system better than "not unlocked yet".
 
 ---
 
-## 7. Budget
+## 8. Budget
 
 **Per mission, as a design cap. Not a wallet.** Full refunds, free test flights,
 no spend tracking, no commit step, no soft-lock. Cost is a bar in the builder
@@ -221,7 +324,7 @@ booster.
 
 ---
 
-## 8. Engines
+## 9. Engines
 
 Nine archetypes plus the aerospike. Engines are **data, not code**. Only solids
 (no shutdown), electric (power draw) and nuclear need special handling.
@@ -265,7 +368,7 @@ starts.
 
 ---
 
-## 9. Plain-language vocabulary
+## 10. Plain-language vocabulary
 
 Show the plain label. After the player has done the thing, reveal the real term
 in a "Learn more" line.
@@ -285,7 +388,7 @@ in a "Learn more" line.
 
 ---
 
-## 10. Two information layers
+## 11. Two information layers
 
 **Layer 1, default:** bars, plain labels, airflow arrows, predicted orbit lines.
 Nothing numeric is required to play.
@@ -307,7 +410,7 @@ from the pause menu.
 
 ---
 
-## 11. Debrief
+## 12. Debrief
 
 Feedback after the fact, never restriction during. Every flight ends with what
 happened, the number that mattered, and one line on why.
@@ -328,14 +431,14 @@ diagnosis rather than being prevented from making the mistake.
 
 ---
 
-## 12. Out of scope for v1
+## 13. Out of scope for v1
 
 Other planets. Free placement in the builder. Structural failure. Per-part
 heating. Crews. Accounts. Ads. Multiplayer. Teacher tools. Rendezvous. Tier 5.
 
 ---
 
-## 13. Build order
+## 14. Build order
 
 Vertical slices, each playable end to end. This round of work proved why: the
 invisible planet, the inverted steering and the flat rocket were all invisible
@@ -345,7 +448,7 @@ to the design work and to the physics tests, and only playing it found them.
 |---|---|---|
 | 0 (done) | Flight model, preset rocket | Does the physics feel like a rocket |
 | 1 | Parts as data, `compile()`, stats readout, hardcoded design | Do the numbers agree with hand calculation |
-| 2 | Builder UI: tap-to-attach, 5 parts | **Does building on a phone work at all** |
+| 2 | Actions layer, then builder UI: tap-to-attach, 5 parts, touch and keyboard | **Does building on a phone work at all** |
 | 3 | Mission framework, first two missions, debrief, budget cap | Does the teaching loop land |
 | 4 | Engine roster, profile bars, altitude slider | Do the trade-offs read |
 | 5 | Reentry, shield, parachute, Come Home | Is the facing rule intuitive |
@@ -362,7 +465,7 @@ Better planned than discovered at 3000 lines.
 
 ---
 
-## 14. Distribution
+## 15. Distribution
 
 **Web first.** GitHub Pages serves `docs/`. That link is what goes to teachers
 and what gets uploaded to itch.io. A PWA manifest and service worker give
