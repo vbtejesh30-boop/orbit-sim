@@ -5,6 +5,11 @@ Players 13 and over. Free, no accounts, no personal data, offline-capable.
 
 See @README.md for the project overview and @package.json for the commands.
 
+`DESIGN.md` is the spec: missions, clearance tiers, the builder, the budget
+rule, the engine roster and the slice order. Read it before implementing a
+slice. It is not imported here because it is long and most sessions need only
+part of it.
+
 ## Commands
 
 ```bash

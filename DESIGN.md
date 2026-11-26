@@ -1,0 +1,391 @@
+# Orbit Sim: design spec
+
+The decisions behind the game, and the numbers they rest on. `CLAUDE.md` holds
+the rules that must not be broken; this is the thing being built.
+
+Everything here was settled by argument or by simulation. Where a figure
+appears, the script that produced it is named, so it can be re-derived rather
+than trusted.
+
+---
+
+## 1. Vision
+
+A free 2D space game for players 13 and over, where you build rockets and fly
+them with real physics, and the game teaches by letting you feel a concept
+before it names it.
+
+Four pillars:
+
+1. **Build anything sensible.** A real builder with real engine trade-offs.
+2. **Learn by doing.** Predict, act, see, then get the explanation.
+3. **Plain language first.** The real term appears after you have experienced
+   the idea.
+4. **Private by design.** No accounts, no personal data, offline-capable.
+
+**Core loop:** design a rocket, predict what will happen, fly it, see the result
+with a short explanation, unlock new parts.
+
+---
+
+## 2. The world
+
+1:10 scale planet, Earth surface gravity. Configuration in `src/world.ts`, never
+hardcoded, so scale is a data edit. Figures from `npm run report:scales`.
+
+| Quantity | Value |
+|---|---|
+| Planet radius | 637 km |
+| Surface gravity | 9.81 m/s^2 |
+| Atmosphere top | 60 km (9.4% of radius) |
+| Atmosphere scale height | 5 km |
+| Parking orbit | 70 km |
+| Orbital speed there | 2373 m/s |
+| One lap | 31.2 min |
+| Measured ascent cost | about 3600 m/s |
+| Losses over orbital speed | about 52% (real Earth is 21%) |
+| Moon distance | 38,440 km |
+| Moon transfer | 952 m/s |
+| Transfer time | 1.6 days |
+
+Scales from 1:1 to 1:20 were simulated before choosing. The atmosphere's
+thickness relative to planet radius matters more than gravity: thinning the air
+at 1:10 cut ascent cost by 260 m/s even though orbital speed rose.
+
+Gravity is the difficulty dial if playtesting says the ascent is too long.
+Lower it before touching scale. Presets for playtesting live in `PRESETS`.
+
+---
+
+## 3. Builder
+
+**Attachment: nodes plus surface slide.** Parts snap to attach nodes, and can
+also slide along a parent's edge, grid-snapped, rotating in 45-degree steps.
+Strict nodes alone are too restrictive; free placement makes connectivity
+ambiguous and is a bug magnet.
+
+**Interaction: tap-to-attach, not drag-and-drop.** Tap a part in the catalogue,
+a ghost appears on the target surface, slide it along the edge, confirm. Drag
+and drop on a phone screen is the thing most likely to sink this project.
+
+**Data model.** A tree of parts. Each node stores its parent, which attach node
+it uses, and its position along that parent's surface. Mirror symmetry
+(left/right) only. Store the surface position from day one even before free
+placement exists, so freer placement later is additive rather than a migration.
+
+**Validity: warn, do not block.** Only a physically impossible design is
+rejected, meaning a part attached to nothing. Everything else gets a dismissible
+warning: no fuel reaching an engine, no steering authority, a top-heavy stack,
+no heat shield on a craft that will reenter. Let them fly it and find out.
+
+**Parts for v1:** command pod, tanks in a few sizes per fuel type, the engine
+roster below, stage separators, steering thrusters, solar panels (needed for
+ion), landing legs, heat shield, parachute.
+
+**Stats panel:** mass, speed budget, liftoff power, cost. All as bars, with
+exact figures one tap away.
+
+**Hard requirement on the parts catalogue.** Tier 1 and 2 tank sizes must give a
+practical single-stack limit near 20 t of propellant. Too generous and a single
+stage never runs out; too tight and the early missions fail. This is a number the
+data pass has to hit, and it belongs in the test suite as a check that each
+mission's reference build fits its cap.
+
+---
+
+## 4. Flight
+
+Earth and Moon only in v1. One dominant gravity source at a time. Planets on
+rails. Exponential atmosphere with drag. Thrust and Isp vary with air pressure.
+Predicted orbit line, planned burns with handles, time warp.
+
+Attitude hold is mandatory, not optional: off-centre thrust is unflyable on
+touch without it.
+
+**Reentry, deliberately simple.** One heat meter for the whole craft, driven by
+speed and air density. No per-part heating. Without a shield the craft is
+destroyed past a threshold. With one it survives, *provided the shield faces the
+airflow within a set angle*. A single craft-wide angle check, shown as a Heat
+bar to match the rest of the UI, with an airflow arrow and a glow when the
+shield is correctly oriented. Coming home also needs a parachute.
+
+Crash rule: landing speed threshold. No structural failure in v1.
+
+---
+
+## 5. Missions
+
+Objectives check the **outcome**, never the method. A player who fits a single
+stage inside the constraints has done real engineering and gets a medal, not a
+rejection.
+
+| # | Name | Tier | Objective | Payload | Teaches |
+|---|---|---|---|---|---|
+| 1 | Get Off the Ground | 1 | Reach 10 km | tiny | Push must beat weight |
+| 2 | Touch Space | 1 | Pass 60 km, land under parachute | light | Going up is not staying up |
+| 3 | Sideways, Not Just Up | 2 | Any stable orbit | 250 kg | Orbital speed |
+| 4 | Round and Round | 2 | Circular orbit within a band | 500 kg | High point and low point |
+| 5 | Come Home | 2 | Deorbit and survive reentry | ~1 t | Heat, and facing the shield forward |
+| 6 | Heavy Lifter | 2 | Heavy satellite to orbit | 5 t | Dropping empty mass pays |
+| 7 | Pick Your Fuel | 3 | Same payload, tighter budget | 5 t | Fuel trade-offs |
+| 8 | Altitude Matters | 4 | Single stage to orbit, tier-1 tanks | 5250 kg | Nozzles and air pressure |
+| 9 | Go to the Moon | 4 | Reach Moon orbit | — | Transfers, gravity zones |
+| 10 | Land on the Moon | 4 | Powered descent and touchdown | — | Thrust-to-weight, fuel budgets |
+
+Each mission teaches by the same loop: the player predicts an outcome, acts,
+sees the result, then gets a short explanation. The same prompts become pre- and
+post-questions if a classroom pilot happens later.
+
+**Staging is announced at mission 3, not gated there.** The separator is a tier-1
+part and mission 3's brief introduces it. From mission 3 onward the debrief
+reports empty mass carried to orbit. The player chooses whether to use it for
+three missions and needs it by the fourth.
+
+**The payload ramp is what forces staging**, from `npm run report:ssto`. A single
+stage needs propellant of at least 4.16 times its dead mass on tier-1 parts,
+falling to 2.20 on tier 3.
+
+| Payload | Tier 1-2 | Tier 2 | Tier 3+ |
+|---|---|---|---|
+| 250 kg | 4.7 t | 3.5 t | 2.4 t |
+| 500 kg | 5.9 t | 4.4 t | 3.0 t |
+| 1 t | 8.1 t | 6.1 t | 4.2 t |
+| 2 t | 12.7 t | 9.4 t | 6.5 t |
+| 5 t | 26.2 t | 19.5 t | 13.4 t |
+
+Against a 20 t stack limit, a single stage works to 3.6 t of payload on early
+parts, 5.1 t on improved, 7.8 t on the best. So mission 6 at 5 t needs 26.2 t
+and is past the limit, while tier 3 later lifts the ceiling to 7.8 t and single
+stage becomes possible again. That is the reward landing in the right place.
+
+**Mission 8 is the aerospike mission**, from `npm run report:aerospike`. Reach
+orbit with 5250 kg on one stage with tier-1 tanks and every engine available.
+Max payload by engine: sea-level bell 4325 kg, vacuum bell 4425 kg, mid-altitude
+bell 4775 kg, aerospike 5725 kg. Restricting it to tier-1 tanks is the whole
+mechanism: tier-3 tanks push a bell to 7.8 t and the mission teaches nothing.
+
+**Deferred to the first update:** rendezvous (needs a target object, phasing and
+the hardest planning UI in the game, and carries none of the engine or staging
+teaching), plus tier 5 with the ion and nuclear engines.
+
+---
+
+## 6. Clearance tiers
+
+Narrative: you are a startup receiving grants, with clearance for certain tiers
+of parts. This motivates the unlock system better than "not unlocked yet".
+
+| Tier | Narrative | Parts | Lesson |
+|---|---|---|---|
+| 1 | Seed grant | Solid booster, sea-level kerolox, small and medium tanks, pod, separator, parachute | Push versus weight, staging, first climb |
+| 2 | Orbital clearance | Vacuum kerolox, steering thrusters, heat shield, large tanks | Orbit, circularising, coming home |
+| 3 | Propellant research | Hydrolox core and upper, methalox | Fuel trade-offs, density against efficiency |
+| 4 | Deep space clearance | Restartable hypergolic, landing legs, aerospike | Altitude compensation, powered descent |
+| 5 | Experimental clearance | Nuclear thermal, ion, solar panels | Low thrust, very high efficiency, long burns |
+
+---
+
+## 7. Budget
+
+**Per mission, as a design cap. Not a wallet.** Full refunds, free test flights,
+no spend tracking, no commit step, no soft-lock. Cost is a bar in the builder
+that must stay under a line, exactly like mass. There is no distinction between
+a test flight and a real one, because with total refunds there is nothing to
+track.
+
+**Setting the cap: reference build plus 10%.** Author a reference build for each
+mission, deliberately unoptimised, one engine type, round tank counts, generous
+margin. `compile()` gives its cost; the cap is that plus 10%.
+
+Two things fall out for free: an automated check that every mission's reference
+build fits its own cap, and the tutorial's suggested build and the budget being
+the same artifact so they cannot drift apart.
+
+A cap tuned this way will comfortably fit a well-built single stage. That is
+intended. The budget's job is to stop absurd overbuilding and give an optional
+optimisation target through leftover-budget medals, not to gate staging.
+
+**Medals:** leftover budget, and single-stage completion.
+
+**Why cost cannot carry the staging lesson**, from `npm run report:economics`.
+Cost to put 2 t in orbit: early parts 16,123 single versus 13,090 staged, a 19%
+saving. Mid parts 9,397 versus 8,782, only 7%. Best parts 4,715 versus 5,017, so
+a single stage is *cheaper*. At this scale the required mass ratio is only 3.4
+and staging does not pay for the extra engine. It pays at the Moon mission:
+7400 m/s makes one stage impossible on early and mid parts, and 85% more
+expensive on the best.
+
+Useful debrief nugget: across every scenario tested, from 1:10 orbit to real
+Earth, the cheapest two-stage split puts 49% to 55% of the speed budget in the
+booster.
+
+---
+
+## 8. Engines
+
+Nine archetypes plus the aerospike. Engines are **data, not code**. Only solids
+(no shutdown), electric (power draw) and nuclear need special handling.
+
+1. Kerolox, sea level
+2. Kerolox, vacuum
+3. Hydrolox, core stage
+4. Hydrolox, upper stage
+5. Methalox
+6. Solid booster
+7. Hypergolic, restartable (landing engine)
+8. Nuclear thermal
+9. Ion / Hall electric
+10. Aerospike
+
+Plus RCS thrusters as a utility part. Cut on purpose: dual-bell and extendable
+nozzles, hybrid motors, the small electric-pump launcher.
+
+**Naming.** Role-based in-game names, with a "real-world counterpart" info card
+giving the real figures and noting that this world's planets are 10 times
+smaller. Avoids implying affiliation with real manufacturers, and most players
+know no engine names anyway.
+
+**Keep efficiency and relative trade-offs real; rescale absolute thrust and tank
+sizes to the smaller world.** Store each engine's figures relative to the world
+so a scale change rescales everything automatically. Players only see bars, so
+nothing visible changes.
+
+**Engine profile UI.** An SVG generated from parameters, plus at most six bars:
+thrust, efficiency, weight, throttle range, restarts, and a special trait. Log
+scale with decade ticks, because ion thrust is millions of times smaller than a
+big kerolox engine and a linear bar would look empty. Colour identifies the
+stat, fill level carries the value, and an icon and label are always present, so
+it does not fail for colour-blind players. Tap for exact numbers.
+
+**The altitude slider is the best teaching object in the game.** Drag it and the
+efficiency bar animates from sea level to vacuum. The aerospike stays nearly
+full across the whole range while each bell peaks at one end and sags at the
+other. That single interaction teaches altitude compensation before the mission
+starts.
+
+---
+
+## 9. Plain-language vocabulary
+
+Show the plain label. After the player has done the thing, reveal the real term
+in a "Learn more" line.
+
+| Plain label | Real term |
+|---|---|
+| Efficiency | Specific impulse |
+| Speed budget | Delta-v |
+| Liftoff power | Thrust-to-weight ratio |
+| High point / Low point | Apoapsis / Periapsis |
+| Forward / Backward | Prograde / Retrograde |
+| Planned burn | Maneuver node |
+| Gravity zone | Sphere of influence |
+| Steering nozzle | Gimbal |
+| Separator | Decoupler |
+| Restartable | Hypergolic |
+
+---
+
+## 10. Two information layers
+
+**Layer 1, default:** bars, plain labels, airflow arrows, predicted orbit lines.
+Nothing numeric is required to play.
+
+**Layer 2, on demand:** exact figures and real terms, always one tap away, never
+required.
+
+| Place | Default | On tap |
+|---|---|---|
+| Engine card | 6 bars | Thrust in kN, Isp at sea level and vacuum, mass, throttle range, restarts |
+| Builder readout | Mass, speed budget, liftoff power, cost bars | Per-stage speed budget, total mass, mass ratio, liftoff thrust-to-weight |
+| Flight HUD | Speed, altitude, fuel bars | Velocity, altitude, remaining budget, burn time left |
+| Map view | Orbit line with markers | Both altitudes, both speeds, period, time to planned burn |
+| Planned burn | Drag handle, predicted line | Required speed change, burn duration, split into components |
+
+One persistent **Engineer mode** switch pins Layer 2 open everywhere and swaps
+plain labels for real terms. Default off, remembered between sessions, reachable
+from the pause menu.
+
+---
+
+## 11. Debrief
+
+Feedback after the fact, never restriction during. Every flight ends with what
+happened, the number that mattered, and one line on why.
+
+Metrics to report:
+
+- Speed budget spent and still available.
+- **Empty mass carried, and what it cost in speed.** "You carried 2.1 t of empty
+  tank all the way up. Dropping it when it ran dry would have saved 340 m/s."
+  This is the staging lesson's actual carrier, and it works for side boosters,
+  vertical stacks or any configuration.
+- Cost per kg to orbit, as the headline figure. It is the metric the industry
+  uses and it makes waste legible in a way bars cannot.
+- Worst air pressure, climb time, resulting orbit.
+
+A player who ignores the debrief loses nothing. A player who reads it learns the
+diagnosis rather than being prevented from making the mistake.
+
+---
+
+## 12. Out of scope for v1
+
+Other planets. Free placement in the builder. Structural failure. Per-part
+heating. Crews. Accounts. Ads. Multiplayer. Teacher tools. Rendezvous. Tier 5.
+
+---
+
+## 13. Build order
+
+Vertical slices, each playable end to end. This round of work proved why: the
+invisible planet, the inverted steering and the flat rocket were all invisible
+to the design work and to the physics tests, and only playing it found them.
+
+| Slice | What gets built | What playing it answers |
+|---|---|---|
+| 0 (done) | Flight model, preset rocket | Does the physics feel like a rocket |
+| 1 | Parts as data, `compile()`, stats readout, hardcoded design | Do the numbers agree with hand calculation |
+| 2 | Builder UI: tap-to-attach, 5 parts | **Does building on a phone work at all** |
+| 3 | Mission framework, first two missions, debrief, budget cap | Does the teaching loop land |
+| 4 | Engine roster, profile bars, altitude slider | Do the trade-offs read |
+| 5 | Reentry, shield, parachute, Come Home | Is the facing rule intuitive |
+| 6 | Remaining missions, tiers, clearance narrative | Pacing and difficulty |
+| 7 | Polish, offline, privacy policy, web launch | Real players |
+
+Slice 2 is the one to reach quickly, because it is where the project either
+works or needs rethinking, and that is cheapest to discover early.
+
+**The single file will not survive slice 2.** `docs/index.html` is already around
+950 lines of script. Somewhere in slice 2 or 3 it should become modules with a
+minimal build step, with the published page becoming output rather than source.
+Better planned than discovered at 3000 lines.
+
+---
+
+## 14. Distribution
+
+**Web first.** GitHub Pages serves `docs/`. That link is what goes to teachers
+and what gets uploaded to itch.io. A PWA manifest and service worker give
+home-screen install and offline play, which is most of the "app" feel with none
+of the store friction, and needs real hosting rather than a sandboxed preview.
+
+**itch.io** as the public storefront: free, instant updates, devlogs, comments
+and ratings. A self-contained single HTML file uploads directly without zipping.
+Publishing needs to be 18 or have parental consent, which is a far lower bar
+than the app stores, where a parent must *hold* the account under their own
+legal name and card. Caveat: school networks often block itch.io, which is
+exactly why the plain Pages link matters more for the teacher channel.
+
+**App stores: optional, much later, probably never.** Google needs a closed test
+with 12 testers opted in for 14 continuous days before a personal account can
+publish; Apple costs 99 USD a year. The web build keeps the Capacitor path open
+indefinitely, so nothing is lost by deferring.
+
+**On measuring impact.** Raw download counts are weak evidence and admissions
+readers discount them. Stronger: day-7 retention, levels completed, a pre/post
+quiz showing measurable learning gain, and one to three teachers running it with
+a class. One teacher with 25 students beats a thousand anonymous installs.
+
+The strongest portfolio artifact is this repository: a validated physics engine
+with 37 assertions plus a devlog showing the reasoning. That is checkable, and
+it survives having five players or five thousand.
