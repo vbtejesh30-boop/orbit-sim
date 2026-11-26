@@ -92,6 +92,16 @@ Each of these cost real debugging time. Do not reintroduce them.
 - **Measuring the canvas once is not enough.** An embedded viewport can report
   zero at first paint, leaving the backing store small while CSS stretches the
   element, so drawing lands in a corner. `syncSize()` runs every frame.
+- **The ground was once drawn through a second, mirrored projection.** Every
+  screen coordinate must come from `pr.point()`. A hand-rolled version inside
+  `drawGround` had the sign of the horizontal term wrong, so the world slid the
+  wrong way under a vehicle flying downrange and the game read as flying
+  backwards, while thrust, velocity and the drawn rocket were all correct. It is
+  invisible in a screenshot: evenly spaced ground ticks mirror onto the same
+  pixels, so only motion reveals it. `groundPoint()` exists at module scope
+  precisely so `verify:steering` can follow one identified ground point across
+  two frames. Same lesson as `compile()`: one source of truth, or the copies
+  disagree.
 - **The rotated flight camera inverts handedness.** Putting local up at screen
   up necessarily sends the counter-clockwise perpendicular to screen left, so
   `downrange()` is the clockwise perpendicular and the orbit runs clockwise. If

@@ -89,5 +89,35 @@ for (const r of result.out) {
 console.log(`\n  D increases heading: ${result.dIncreases ? 'yes' : 'NO'}`);
 console.log(`  A decreases heading: ${result.aDecreases ? 'yes' : 'NO'}`);
 ok = ok && result.dIncreases && result.aDecreases;
-console.log(ok ? '\n  steering matches the drawing at every position\n' : '\n  STEERING INVERTED\n');
+
+// --- Does the world move the right way? -----------------------------------
+// The ship sits at screen centre, so the ground is the player's only cue that
+// they are moving. A mirrored ground projection once made flying right look
+// like flying left, which no thrust-direction check could catch.
+const motion = vm.runInContext(
+  fs.readFileSync(new URL('./verify-ground-probe.js', import.meta.url), 'utf8'),
+  context,
+);
+
+console.log('\nWORLD MOTION');
+console.log('  one identified ground point, followed across two frames');
+console.log('  position   flying downrange      flying backwards');
+console.log('  ' + '-'.repeat(52));
+const byDeg = new Map();
+for (const m of motion) {
+  if (!byDeg.has(m.deg)) byDeg.set(m.deg, {});
+  byDeg.get(m.deg)[m.sign > 0 ? 'fwd' : 'back'] = m;
+}
+let motionOk = true;
+for (const [deg, pair] of byDeg) {
+  motionOk = motionOk && pair.fwd.ok && pair.back.ok;
+  const fmt = (m) => `${m.moved > 0 ? '+' : ''}${m.moved} px ${m.ok ? 'ok' : 'WRONG'}`;
+  console.log(`  ${String(deg).padStart(3)}deg${fmt(pair.fwd).padStart(20)}${fmt(pair.back).padStart(22)}`);
+}
+console.log(motionOk
+  ? '\n  the ground moves the correct way at every position\n'
+  : '\n  GROUND MOVES THE WRONG WAY: the world is drawn mirrored\n');
+
+ok = ok && motionOk;
+console.log(ok ? '  steering and world motion both correct\n' : '  FAILED\n');
 process.exitCode = ok ? 0 : 1;

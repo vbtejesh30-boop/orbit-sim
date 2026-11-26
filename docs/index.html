@@ -821,11 +821,23 @@ function drawSky(cam) {
   ctx.fillRect(0, 0, W, H);
 }
 
-function surfacePoint(cam, r, radius, th) {
-  return {
-    x: cam.cx + (radius * Math.sin(th)) / cam.mpp,
-    y: cam.cy + (r - radius * Math.cos(th)) / cam.mpp,
-  };
+/**
+ * A point on the planet's surface, `th` radians around from the vehicle's own
+ * radial, in screen coordinates.
+ *
+ * This goes through the shared projector and must keep doing so. An earlier
+ * version computed screen coordinates here by hand and got the sign of the
+ * horizontal term wrong, which drew the ground mirrored. That is invisible in a
+ * screenshot, because evenly spaced ticks mirror onto the same pixels, but it
+ * made the world slide the wrong way under a vehicle flying downrange, so the
+ * game read as flying backwards. `verify:steering` tracks one identified ground
+ * point across two frames to catch it.
+ */
+function groundPoint(pr, psi, radius, th) {
+  return pr.point({
+    x: Math.cos(psi + th) * radius,
+    y: Math.sin(psi + th) * radius,
+  });
 }
 
 function drawGround(cam, pr) {
@@ -863,13 +875,16 @@ function drawGround(cam, pr) {
   }
 
   // Close in: sample only the arc of surface that can actually be on screen.
+  const psi = Math.atan2(ship.pos.y, ship.pos.x);
+  const onSurface = (radius, th) => groundPoint(pr, psi, radius, th);
+
   const half = (W / 2 + 80) * cam.mpp;
   const thetaMax = Math.asin(Math.min(0.9999, half / Rp));
   const N = 150;
   const trace = (radius) => {
     for (let i = 0; i <= N; i++) {
       const th = -thetaMax + (2 * thetaMax * i) / N;
-      const p = surfacePoint(cam, r, radius, th);
+      const p = onSurface(radius, th);
       if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     }
   };
@@ -887,7 +902,6 @@ function drawGround(cam, pr) {
   ctx.stroke();
 
   // Ticks on the ground, so climbing and moving downrange are both visible.
-  const psi = Math.atan2(ship.pos.y, ship.pos.x);
   const step = Math.max(2e-5, (cam.mpp * 55) / Rp);
   const kStart = Math.ceil((psi - thetaMax) / step);
   const kEnd = Math.floor((psi + thetaMax) / step);
@@ -897,8 +911,8 @@ function drawGround(cam, pr) {
   ctx.beginPath();
   for (let k = kStart; k <= kEnd && k - kStart < 500; k++) {
     const th = k * step - psi;
-    const a = surfacePoint(cam, r, Rp, th);
-    const b = surfacePoint(cam, r, Rp - depth, th);
+    const a = onSurface(Rp, th);
+    const b = onSurface(Rp - depth, th);
     ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
   }
   ctx.stroke();
