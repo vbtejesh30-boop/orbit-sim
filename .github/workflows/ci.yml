@@ -34,3 +34,6 @@ jobs:
 
       - name: Render coordinate audit
         run: npm run verify:render
+
+      - name: The rocket can always be found
+        run: npm run verify:findable

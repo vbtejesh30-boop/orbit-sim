@@ -70,7 +70,7 @@ gets the same answer the game does. A test asserts this to machine precision.
 
 ## What the tests cover
 
-Five harnesses, all run by CI on every push:
+Seven checks, all run by CI on every push:
 
 - **Physics**, 37 assertions: orbit shape, state-vector round trips, exact
   propagation over 5000 orbits, vis-viva, Hohmann transfers, integrator energy
@@ -84,6 +84,10 @@ Five harnesses, all run by CI on every push:
 - **Render audit**: every coordinate handed to the canvas across a full ascent,
   both views, five zoom levels. Catches paths too large to rasterise, which
   browsers refuse silently and without an error.
+- **Findability**: 120 simulated sessions of climbing while zooming, toggling
+  and dragging, sent through the page's real keyboard and pointer handlers.
+  Every time the rocket leaves the screen, the edge arrow, zooming in, the F key
+  and re-entering the map must each bring it back.
 - **Ground coverage**: 28,000 screen points across 80 views, each checked
   against the true geometry, so the drawn planet and every air layer must cover
   exactly the right region. Fails on a polygon closed on the wrong side.

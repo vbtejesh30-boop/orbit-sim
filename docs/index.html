@@ -173,6 +173,7 @@
   <span class="hint"><span class="key">M</span> map</span>
   <span class="hint"><span class="key">,</span><span class="key">.</span> warp</span>
   <span class="hint"><span class="key">+</span><span class="key">&minus;</span> zoom</span>
+  <span class="hint"><span class="key">F</span> find rocket</span>
   <span class="hint"><span class="key">0</span> reset view</span>
   <span class="hint"><span class="key">G</span> guide</span>
   <span class="hint"><span class="key">R</span> reset</span>
@@ -182,6 +183,7 @@
   <button data-act="in" title="Zoom in">+</button>
   <button data-act="out" title="Zoom out">&minus;</button>
   <button data-act="map" title="Toggle map view">map</button>
+  <button data-act="find" title="Find the rocket (F)">find</button>
   <button data-act="home" title="Reset the view">reset</button>
 </div>
 
@@ -579,9 +581,40 @@ function dropStage() {
 // ---------------------------------------------------------------------------
 // View controls: zoom and pan, by wheel, keys, drag, pinch or buttons.
 // ---------------------------------------------------------------------------
+/**
+ * Map panning is an offset in screen pixels, and an offset nothing undoes is how
+ * the rocket got lost: one accidental drag on a trackpad pushed it off screen
+ * and it stayed off at every zoom level. Three things now keep it findable:
+ *
+ *   - zooming in shrinks the pan, so zooming in always converges on the rocket,
+ *     which is what a player who has lost it instinctively tries;
+ *   - entering the map starts centred;
+ *   - F, or the find button, clears the pan outright.
+ *
+ * With no pan the rocket is always on screen at every map zoom, which
+ * verify:findable asserts throughout a climb.
+ */
 function applyZoom(factor) {
-  if (ship.mapView) ship.mapZoom = clamp(ship.mapZoom * factor, 0.12, 80);
-  else ship.zoom = clamp(ship.zoom * factor, 0.05, 60);
+  if (ship.mapView) {
+    const before = ship.mapZoom;
+    ship.mapZoom = clamp(ship.mapZoom * factor, 0.12, 80);
+    const grew = ship.mapZoom / before;
+    if (grew > 1) {
+      ship.pan.x /= grew;
+      ship.pan.y /= grew;
+    }
+  } else {
+    ship.zoom = clamp(ship.zoom * factor, 0.05, 60);
+  }
+}
+
+function toggleMap() {
+  ship.mapView = !ship.mapView;
+  if (ship.mapView) ship.pan = { x: 0, y: 0 };
+}
+
+function findRocket() {
+  ship.pan = { x: 0, y: 0 };
 }
 function resetView() {
   ship.zoom = 1;
@@ -648,7 +681,7 @@ const WARPS = [1, 5, 25, 100, 1000];
 
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if ([' ', 'a', 'd', 's', 'm', 'r', 'g', ',', '.', '=', '+', '-', '_', '0'].includes(k)) {
+  if ([' ', 'a', 'd', 's', 'm', 'r', 'g', 'f', ',', '.', '=', '+', '-', '_', '0'].includes(k)) {
     e.preventDefault();
   }
   if (keys.has(k)) return;
@@ -663,7 +696,8 @@ addEventListener('keydown', (e) => {
     }
   }
   if (k === 's') dropStage();
-  if (k === 'm') ship.mapView = !ship.mapView;
+  if (k === 'm') toggleMap();
+  if (k === 'f') findRocket();
   if (k === '=' || k === '+') applyZoom(1.3);
   if (k === '-' || k === '_') applyZoom(1 / 1.3);
   if (k === '0') resetView();
@@ -1221,6 +1255,46 @@ function drawShip(cam, pr) {
   ctx.restore();
 }
 
+/**
+ * On the map, when the rocket is off screen, an arrow at the edge points to it.
+ * Returns whether it drew, for the findability test.
+ */
+function drawOffscreenIndicator(cam, pr) {
+  if (!ship.mapView) return false;
+  const p = pr.point(ship.pos);
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+  const m = 30;
+  if (p.x >= m && p.x <= W - m && p.y >= m && p.y <= H - m) return false;
+
+  const cx = W / 2, cy = H / 2;
+  const dx = p.x - cx, dy = p.y - cy;
+  const s = Math.min(
+    dx !== 0 ? (W / 2 - m) / Math.abs(dx) : Infinity,
+    dy !== 0 ? (H / 2 - m) / Math.abs(dy) : Infinity,
+  );
+  const ex = cx + dx * s, ey = cy + dy * s;
+  const ang = Math.atan2(dy, dx);
+
+  ctx.save();
+  ctx.translate(ex, ey);
+  ctx.rotate(ang);
+  ctx.fillStyle = 'rgba(240,181,88,0.95)';
+  ctx.beginPath();
+  ctx.moveTo(11, 0); ctx.lineTo(-7, -8); ctx.lineTo(-7, 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  const label = 'rocket  \u00b7  F to find';
+  ctx.font = '11px ui-sans-serif, system-ui, sans-serif';
+  const tw = ctx.measureText ? (ctx.measureText(label).width || 100) : 100;
+  const lx = clamp(ex - Math.cos(ang) * 26 - tw / 2, 6, W - tw - 6);
+  const ly = clamp(ey - Math.sin(ang) * 26 + 4, 14, H - 6);
+  ctx.fillStyle = 'rgba(240,181,88,0.95)';
+  ctx.fillText(label, lx, ly);
+  return true;
+}
+
 function drawMarkers(cam, pr) {
   const up = norm(ship.pos);
   const dr = downrange(up);
@@ -1273,6 +1347,7 @@ function render() {
   drawOrbit(cam, pr);
   drawShip(cam, pr);
   if (cam.rotated) drawMarkers(cam, pr);
+  drawOffscreenIndicator(cam, pr);
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,7 +1530,8 @@ bindViewControls(canvas);
       const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
       if (act === 'in') applyZoom(1.3);
       else if (act === 'out') applyZoom(1 / 1.3);
-      else if (act === 'map') ship.mapView = !ship.mapView;
+      else if (act === 'map') toggleMap();
+      else if (act === 'find') findRocket();
       else if (act === 'home') resetView();
     });
   }

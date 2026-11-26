@@ -44,6 +44,7 @@ const STATES = [
   ['13-map-z2',         `place(70000, 0, true); ship.mapView = true; ship.mapZoom = 2;`],
   ['14-map-z4',         `place(70000, 30, true); ship.mapView = true; ship.mapZoom = 4;`],
   ['15-flight-steered', `place(20000, 0, false); ship.mapView = false; ship.heading = 0.7;`],
+  ['16-map-lost-arrow', `place(70000, 30, true); ship.mapView = true; ship.mapZoom = 6; ship.pan = { x: -900, y: 500 };`],
 ];
 
 const chrome = ['/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']

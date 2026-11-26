@@ -108,6 +108,14 @@ Each of these cost real debugging time. Do not reintroduce them.
   identified ground point across two frames. The same harness samples 28,000
   screen points across 80 views and checks the drawn ground against the true
   geometry; it fails on both the wrong-side closure and the original wedge.
+- **The rocket must always be findable.** Map panning is a pixel offset, and an
+  offset nothing undid is how a player lost the rocket for good: one accidental
+  trackpad drag pushed it off screen and it stayed off at every zoom. Now
+  zooming in shrinks the pan, entering the map starts centred, F clears the pan,
+  and an edge arrow points to the rocket when it is off screen. With no pan it
+  is on screen at every map zoom. `verify:findable` drives the real key and
+  pointer handlers through a climb and checks all four routes back from every
+  lost state; the version that lost it fails with 0 of 17,285 recoverable.
 - **The rotated flight camera inverts handedness.** Putting local up at screen
   up necessarily sends the counter-clockwise perpendicular to screen left, so
   `downrange()` is the clockwise perpendicular and the orbit runs clockwise. If
