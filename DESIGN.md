@@ -109,6 +109,20 @@ airflow within a set angle*. A single craft-wide angle check, shown as a Heat
 bar to match the rest of the UI, with an airflow arrow and a glow when the
 shield is correctly oriented. Coming home also needs a parachute.
 
+The shield fully protects within 25 degrees of the airflow, fading to nothing
+over the next 35. Outside that, the outer wall burns away where the air touches
+it, and that damage is permanent:
+
+- **25% of the wall gone:** steering is lost and the craft tumbles.
+- **50% gone:** it breaks up. The heat shield never breaks off or cracks; it
+  rides on alone, in one piece.
+
+**The wall figure runs in the background and is never shown or explained during
+flight**: no bar, no number, no threshold message. The player reads it from the
+burning hull and the dead steering, whose buttons grey out so it does not look
+like a bug. The debrief may name it afterwards. It is one craft-wide number, so
+there is still no per-part heating.
+
 Crash rule: landing speed threshold. No structural failure in v1.
 
 ---
@@ -396,9 +410,10 @@ starts.
 
 ## 10. Visual effects
 
-Open `tools/effects-prototype.html` to see every approved effect. It is a
-reference for the look, separate from the game, and its sizes and curves are
-shaped by hand. Do not copy its physics.
+Open `tools/effects-prototype.html` to see the approved effects, and
+`tools/effects-reentry.html` for reentry. They are references for the look,
+separate from the game, and their sizes and curves are shaped by hand. Do not
+copy their physics.
 
 **Rules.**
 
@@ -427,7 +442,8 @@ shaped by hand. Do not copy its physics.
 | Flameout | Sputters, collapses, vents a little vapour. |
 | Explosion in air | Rising fireball, lingering smoke, pressure ring, debris slowed by drag. |
 | Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
-| Reentry | Starts faint high up, builds, then fades. Forms on the face meeting the air (the base), wraps the sides and trails above. |
+| Reentry | In `effects-reentry.html`, which replaces the simpler version in the prototype. Starts faint high up, builds, then fades. One continuous wake, white-hot at whichever face meets the air. |
+| Reentry burn-through | The hull is a grid of material and the plasma eats whatever it actually touches: glow, melt, gone, with the frame outlasting the skin and scorched metal behind the edge. **No scripted parts falling off.** A piece comes loose only when the burn has cut it free. Break-up is cracking, not a fireball. |
 | Stage separation | Spark ring; the dropped stage tumbles away. |
 
 Fuel colours are recognisable families, not exact: real plume colour depends on
@@ -437,7 +453,7 @@ the exact exhaust mix.
 
 - Slice 2 or 3: steering thruster puffs.
 - Slice 4: several engines on one stage, with plumes merging high up.
-- Slice 5: shield facing the wrong way (parts glow, then break off), parachute.
+- Slice 5: parachute.
 - Moon missions: landing dust that flies in straight lines and drops at once.
 - Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
   sound, clouds passing, fairings and side boosters, touchdown, sun glint and

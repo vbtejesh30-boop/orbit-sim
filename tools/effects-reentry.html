@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Sim: reentry burn-through</title>
+<!--
+  Reference for the approved reentry effect. NOT part of the game.
+  See DESIGN.md sections 4 and 10. The heat curve is a stand-in: the game reads
+  heat from speed and air density in the simulation.
+-->
+<style>
+  body { margin: 0; padding: 12px; background: #0d1017; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; }
+  canvas { width: 100%; aspect-ratio: 16/10; display: block; border-radius: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1b212d; border: 1px solid #3a4356; border-radius: 8px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  button[aria-pressed=true] { background: #2d4a7a; }
+  .bar { flex: 1; min-width: 140px; height: 12px; border-radius: 6px; background: #232a38; overflow: hidden; }
+  .bar { position: relative; } .bar div { height: 100%; width: 0; }
+  .lab { min-width: 36px; } #alt { min-width: 104px; font-size: 13px; }
+  button[aria-disabled=true] { opacity: .35; }
+  #msg { min-height: 1.5em; margin: 12px 0 0; }
+  small { color: #a3acbd; }
+</style>
+<main>
+  <canvas id="view" role="img" aria-label="Capsule reentering the atmosphere"></canvas>
+  <div class="row"><span class="lab">Heat</span><div class="bar"><div id="heat"></div></div><span id="alt">62 km</span></div>
+  <p id="msg" aria-live="polite"></p>
+  <div class="row">
+    <button id="left" aria-label="Turn left">&#9664; Turn</button>
+    <button id="right" aria-label="Turn right">Turn &#9654;</button>
+    <button id="shieldFirst">Shield first</button>
+    <button id="noseFirst">Nose first</button>
+    <button id="shield" aria-pressed="true">Heat shield</button>
+    <button id="again">Restart</button>
+  </div>
+  <p><small>Keys: A and D turn, 1 shield first, 2 nose first, H shield on or off, R restart.</small></p>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('view'), c = canvas.getContext('2d');
+let W = 0, H = 0;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const DEG = Math.PI / 180;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sheet = (w, h) => { const s = document.createElement('canvas'); s.width = w; s.height = h; return s; };
+
+// ---------------------------------------------------------------- the material
+// The craft is a grid of cells. Each has skin, and in places a frame behind it.
+// Hot gas eats whatever it touches first; nothing is scripted to fall off.
+const N = 256, G = 82, MID = N / 2;         // cells, cells per unit, craft origin
+const SAFE_ANGLE = 25;                      // shield protects the craft inside this
+const EAT = 36;                             // cells of skin burned per second at full heat
+// Never shown to the player: they see it in the hull, then in the steering.
+const LOSE_CONTROL = .75, BREAK_UP = .5;       // share of outer wall left when each happens
+const FRAME = 2.2, SHIELD = 60;             // how much longer these last than skin
+const skin = new Float32Array(N * N), frame = new Float32Array(N * N);
+const temp = new Float32Array(N * N), next = new Float32Array(N * N), char = new Float32Array(N * N);
+const isShield = new Uint8Array(N * N), grain = new Float32Array(N * N);
+let skinArt, frameArt;
+const craft = sheet(N, N), craftCtx = craft.getContext('2d'), pixels = craftCtx.createImageData(N, N);
+
+// Smooth value noise, for uneven material and flickering gas.
+const lattice = Float32Array.from({ length: 4096 }, () => Math.random());
+function noise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(x - xi), v = smooth(y - yi);
+  const at = (a, b) => lattice[((a * 73) ^ (b * 179)) & 4095];
+  return (at(xi, yi) * (1 - u) + at(xi + 1, yi) * u) * (1 - v) + (at(xi, yi + 1) * (1 - u) + at(xi + 1, yi + 1) * u) * v;
+}
+
+function paintCraft() {
+  const make = (paint) => { const s = sheet(N, N), g = s.getContext('2d', { willReadFrequently: true }); g.translate(MID, MID); g.scale(G, G); paint(g); return g.getImageData(0, 0, N, N).data; };
+  const poly = (g, pts) => { g.beginPath(); for (const p of pts) g.lineTo(...p); g.closePath(); };
+  const cone = [[-.44, -1], [.44, -1], [1, .5], [-1, .5]], cap = [[-.28, -1.4], [.28, -1.4], [.44, -1], [-.44, -1]];
+  const shieldPath = (g) => { g.beginPath(); g.moveTo(-1.06, .5); g.lineTo(1.06, .5); g.quadraticCurveTo(1.02, .64, .8, .71); g.quadraticCurveTo(0, .93, -.8, .71); g.quadraticCurveTo(-1.02, .64, -1.06, .5); g.closePath(); };
+  skinArt = make((g) => {
+    const metal = (w, a, b, d) => { const m = g.createLinearGradient(-w, 0, w, 0); m.addColorStop(0, d); m.addColorStop(.3, a); m.addColorStop(.45, b); m.addColorStop(.75, a); m.addColorStop(1, d); return m; };
+    poly(g, cap); g.fillStyle = metal(.44, '#a9afba', '#d4d8df', '#565c68'); g.fill();
+    poly(g, cone); g.fillStyle = metal(1, '#9fa6b2', '#d9dce2', '#4a505c'); g.fill();
+    g.save(); poly(g, cone); g.clip();
+    g.strokeStyle = 'rgba(35,40,50,.45)'; g.lineWidth = .013;
+    for (const y of [-.72, -.3, .12, .36]) { g.beginPath(); g.moveTo(-1, y); g.quadraticCurveTo(0, y + .05, 1, y); g.stroke(); }
+    for (const x of [-.62, -.22, .22, .62]) { g.beginPath(); g.moveTo(x * .44, -1); g.lineTo(x, .5); g.stroke(); }
+    g.fillStyle = 'rgba(25,30,40,.4)'; for (let i = 0; i < 260; i++) g.fillRect(rnd(-1, 1), rnd(-1, .5), .012, .012);
+    g.restore();
+    g.fillStyle = '#5d6470'; g.beginPath(); g.ellipse(0, -.42, .19, .21, 0, 0, 7); g.fill();
+    g.fillStyle = '#10151e'; g.beginPath(); g.ellipse(0, -.42, .14, .16, 0, 0, 7); g.fill();
+    g.fillStyle = 'rgba(150,185,225,.35)'; g.beginPath(); g.ellipse(-.04, -.48, .05, .06, .5, 0, 7); g.fill();
+    g.fillStyle = '#2b303a'; for (const x of [-.72, .72]) for (const y of [.18, .28]) { g.beginPath(); g.arc(x, y, .035, 0, 7); g.fill(); }
+    shieldPath(g); const h = g.createLinearGradient(0, .5, 0, .85); h.addColorStop(0, '#6b5445'); h.addColorStop(1, '#2f2520'); g.fillStyle = h; g.fill();
+    g.save(); shieldPath(g); g.clip(); g.strokeStyle = 'rgba(15,10,8,.5)'; g.lineWidth = .012; for (let x = -1.05; x < 1.1; x += .13) { g.beginPath(); g.moveTo(x, .5); g.lineTo(x * .92, .95); g.stroke(); } g.restore();
+  });
+  frameArt = make((g) => { // ribs, floor and cabin wall, seen where the skin is gone
+    g.save(); g.beginPath(); for (const p of [...cap.slice(0, 2), ...cone.slice(1), cone[0]]) g.lineTo(...p); g.closePath(); g.clip();
+    g.strokeStyle = '#4b4f58'; g.lineWidth = .045;
+    for (const y of [-1.2, -.98, -.66, -.34, -.02, .3]) { g.beginPath(); g.moveTo(-1.1, y); g.lineTo(1.1, y); g.stroke(); }
+    for (const x of [-.95, -.62, -.31, 0, .31, .62, .95]) { g.beginPath(); g.moveTo(x * .3, -1.4); g.lineTo(x * .44, -1); g.lineTo(x, .5); g.stroke(); }
+    g.lineWidth = .06; g.strokeStyle = '#5a5047'; g.beginPath(); g.moveTo(-1, .46); g.lineTo(1, .46); g.stroke();
+    g.restore();
+  });
+  const mask = make((g) => { shieldPath(g); g.fill(); });
+  for (let i = 0; i < N * N; i++) { isShield[i] = mask[i * 4 + 3] > 100 ? 1 : 0; const x = i % N, y = (i / N) | 0; grain[i] = .55 + .9 * noise(x / 9, y / 9) * noise(x / 23 + 40, y / 23) * 2; }
+}
+paintCraft();
+
+const S = {};
+function restart() {
+  Object.assign(S, { t: 0, alt: 62, angle: S.want ?? 180, want: S.want ?? 180, dead: false, done: false, shake: 0, sparks: [], bits: [], hits: [], tick: 0, heat: 0, bare: 0, wall: 1, wall0: 0, adrift: false, spin: 0 });
+  for (let i = 0; i < N * N; i++) {
+    const on = skinArt[i * 4 + 3] > 40 && (shieldOn() || !isShield[i]);
+    skin[i] = on ? (isShield[i] ? SHIELD : 1) : 0;
+    if (on && !isShield[i]) S.wall0++;
+    frame[i] = on && !isShield[i] && frameArt[i * 4 + 3] > 90 ? FRAME : 0;
+  }
+  temp.fill(0); char.fill(0);
+  gasCtx.globalCompositeOperation = 'source-over'; gasCtx.fillStyle = '#000'; gasCtx.fillRect(0, 0, GW, GH);
+}
+const shieldOn = () => $('shield').getAttribute('aria-pressed') === 'true';
+/** Hand-shaped here. The game reads heat from speed and air density. */
+const heatAt = (km) => Math.sin(Math.PI * clamp((60 - km) / 60, 0, 1) ** 1.3) ** 2;
+const tilt = () => Math.abs(((S.angle + 180) % 360 + 360) % 360 - 180);
+/** 0 when the shield takes the heat, 1 when bare structure does. */
+const exposure = () => (shieldOn() ? smooth((tilt() - SAFE_ANGLE) / 35) : 1);
+
+const unit = () => H * 0.115, cx = () => W / 2, cy = () => H * 0.6;
+/** Grid cell to screen. */
+function toScreen(gx, gy) {
+  const a = S.angle * DEG, k = unit() / G, x = (gx - MID) * k, y = (gy - MID) * k;
+  return [cx() + x * Math.cos(a) - y * Math.sin(a), cy() + x * Math.sin(a) + y * Math.cos(a)];
+}
+
+/** Send a ray up each streamline and heat the first solid cell it meets. */
+function burn(dt) {
+  const a = S.angle * DEG, dx = -Math.sin(a), dy = -Math.cos(a), qx = Math.cos(a), qy = -Math.sin(a), R = MID - 2;
+  const depth = new Float32Array(2 * R).fill(-1), hits = [];
+  for (let k = 0; k < 2 * R; k++) {
+    const o = k - R;
+    for (let s = 0; s < 2 * R; s++) {
+      const x = Math.round(MID + qx * o + dx * (s - R)), y = Math.round(MID + qy * o + dy * (s - R));
+      if (x < 1 || y < 1 || x > N - 2 || y > N - 2) continue;
+      if (skin[y * N + x] > 0 || frame[y * N + x] > 0) { depth[k] = s; break; }
+    }
+  }
+  for (let k = 4; k < 2 * R - 4; k++) {
+    if (depth[k] < 0) continue;
+    const l = depth[k - 4] < 0 ? depth[k] + 8 : depth[k - 4], r = depth[k + 4] < 0 ? depth[k] + 8 : depth[k + 4];
+    const square = 1 / Math.hypot(1, (l - r) / 8);                  // 1 when the surface faces the flow squarely
+    const flicker = .55 + .9 * noise(k * .11, S.t * 5);
+    const flux = S.heat * (.3 + .7 * square) * flicker, o = k - R;
+    // Behind the burn edge the metal glows, then scorches; skin goes before the frame.
+    for (let j = 4; j < 64; j += 1) {
+      const s = depth[k] + j, x = Math.round(MID + qx * o + dx * (s - R)), y = Math.round(MID + qy * o + dy * (s - R));
+      if (x < 1 || y < 1 || x > N - 2 || y > N - 2) break;
+      const i = y * N + x; if (!(skin[i] > 0 || frame[i] > 0)) continue;
+      const hull = isShield[i] ? .75 : S.bare, reach = isShield[i] ? 7 : 15 * grain[i];
+      const want = 1.15 * smooth(S.heat * 3) * hull * Math.exp(-(j - 4) / reach) * (.7 + .3 * square);
+      if (want > temp[i]) temp[i] += (want - temp[i]) * Math.min(1, dt * 3.5);
+      const soot = hull * Math.exp(-j / 34) * (.4 + 1.1 * noise(k * .13, 7));
+      if (soot > char[i]) char[i] += (soot - char[i]) * Math.min(1, dt * 1.6 * S.heat);
+      if (j < 26 && skin[i] > 0 && !isShield[i]) { skin[i] -= flux * hull * dt * 5.5 * Math.exp(-j / 9) / (grain[i] * grain[i]); if (skin[i] <= 0) shed(x, y); }
+    }
+    for (let j = 0; j < 4; j++) {
+      const s = depth[k] + j, x = Math.round(MID + qx * o + dx * (s - R)), y = Math.round(MID + qy * o + dy * (s - R)), i = y * N + x;
+      if (!(skin[i] > 0 || frame[i] > 0)) continue;
+      const share = 1 - j / 4, hull = isShield[i] ? 1 : S.dead ? 1 : S.bare;
+      temp[i] += (clamp(.35 + 1.15 * flux, 0, 1.5) * Math.max(hull, .12) * smooth(S.heat * 5) - temp[i]) * Math.min(1, dt * 14 * share);
+      let eat = flux * hull * share * EAT * dt / grain[i] / 1.6;
+      if (skin[i] > 0) { const e = Math.min(eat, skin[i]); skin[i] -= e; eat -= e; if (skin[i] <= 0) shed(x, y); }
+      if (eat > 0 && skin[i] <= 0 && frame[i] > 0) { frame[i] -= eat; if (frame[i] <= 0) shed(x, y); }
+    }
+    hits.push({ gx: MID + qx * o + dx * (depth[k] - R), gy: MID + qy * o + dy * (depth[k] - R), o: o / R, flux, square });
+  }
+  S.hits = hits;
+}
+
+/** A melted cell leaves as a fine droplet, sometimes. */
+function shed(gx, gy) {
+  if (rnd() > .11 || S.sparks.length > 700) return;
+  const [x, y] = toScreen(gx, gy);
+  S.sparks.push({ x, y, vx: (x - cx()) * rnd(.2, 1.6) + rnd(-25, 25), vy: -rnd(150, 520), age: 0, life: rnd(.25, 1.1), r: rnd(.5, 1.6) });
+}
+
+/** Heat soaks into neighbouring metal, then radiates away. */
+function conduct(dt) {
+  const k = .2, cool = Math.exp(-dt * 1.1);
+  let left = 0;
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const i = y * N + x;
+    if (!(skin[i] > 0 || frame[i] > 0)) { next[i] = 0; continue; }
+    if (skin[i] > 0 && !isShield[i]) left++;
+    let sum = 0, n = 0;
+    for (const j of [i - 1, i + 1, i - N, i + N]) if (skin[j] > 0 || frame[j] > 0) { sum += temp[j]; n++; }
+    next[i] = (temp[i] + (n ? k * (sum / n - temp[i]) : 0)) * cool;
+    if (next[i] * .8 > char[i]) char[i] = next[i] * .8;
+  }
+  temp.set(next);
+  S.wall = left / S.wall0;
+}
+
+/** Anything no longer joined to the main body drifts off, because it has to. */
+function findLoose() {
+  const label = new Int32Array(N * N), groups = [];
+  for (let i = 0; i < N * N; i++) {
+    if (label[i] || !(skin[i] > 0 || frame[i] > 0)) continue;
+    const cells = [i]; label[i] = groups.length + 1;
+    for (let h = 0; h < cells.length; h++) for (const d of [1, -1, N, -N]) { const j = cells[h] + d; if (j >= 0 && j < N * N && !label[j] && (skin[j] > 0 || frame[j] > 0)) { label[j] = groups.length + 1; cells.push(j); } }
+    groups.push(cells);
+  }
+  const rank = (g) => (g.some((i) => isShield[i]) ? 1e6 : 0) + g.length;
+  groups.sort((a, b) => rank(b) - rank(a));
+  for (const cells of groups.slice(1)) breakAway(cells);
+}
+
+function breakAway(cells) {
+  if (cells.length > 45) {
+    paint();
+    let x0 = N, y0 = N, x1 = 0, y1 = 0;
+    for (const i of cells) { const x = i % N, y = (i / N) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, art = sheet(w, h), g = art.getContext('2d'), d = g.createImageData(w, h);
+    for (const i of cells) { const o = (((i / N) | 0) - y0) * w + (i % N) - x0; for (let b = 0; b < 4; b++) d.data[o * 4 + b] = pixels.data[i * 4 + b]; }
+    g.putImageData(d, 0, 0);
+    const [x, y] = toScreen((x0 + x1) / 2, (y0 + y1) / 2), size = Math.sqrt(cells.length);
+    // Light pieces are slowed most, so they rush upwards past the heavy ones.
+    S.bits.push({ art, g, x, y, r: S.angle * DEG, vx: (x - cx()) * rnd(.25, .7) + rnd(-12, 12), vy: rnd(-25, 5), lift: 2600 / (size + 6), spin: rnd(-1.6, 1.6), life: rnd(1.3, 2) + size / 45, age: 0, size });
+  }
+  for (const i of cells) skin[i] = frame[i] = 0;
+}
+
+/** Too much wall gone: thrusters and wiring go with it, and the craft tumbles. */
+function loseControl() {
+  S.adrift = true; held.clear();
+  let side = 0; // it swings towards whichever side still has more hull to catch the air
+  for (let i = 0; i < N * N; i += 3) if (skin[i] > 0 && !isShield[i]) side += toScreen(i % N, (i / N) | 0)[0] - cx();
+  S.lean = side < 0 ? -1 : 1; S.shake = 1.5;
+}
+
+/** Too weak to hold together: the hull cracks up. The shield stays in one piece,
+ *  with a torn rim of hull still bolted to it, and rides on alone. */
+function giveWay() {
+  S.dead = true; S.shake = 1.6;
+  const live = [], rim = MID + .5 * G;
+  for (let i = 0; i < N * N; i++) {
+    if (!(skin[i] > 0 || frame[i] > 0) || isShield[i]) continue;
+    if (shieldOn() && (i / N | 0) > rim - 3 - 13 * noise((i % N) / 7, 3)) { temp[i] = Math.max(temp[i], .7); char[i] = 1; continue; }
+    live.push(i);
+  }
+  if (!live.length) return;
+  const seeds = Array.from({ length: 13 }, () => live[Math.floor(rnd(live.length))]).map((i) => [i % N, (i / N) | 0]);
+  const cells = seeds.map(() => []);
+  for (const i of live) {
+    const x = i % N + 16 * (noise((i % N) / 11, i / N / 11) - .5), y = i / N + 16 * (noise((i % N) / 11 + 60, i / N / 11) - .5);
+    let a = 1e9, b = 1e9, who = 0; seeds.forEach((s, k) => { const d = Math.hypot(x - s[0], y - s[1]); if (d < a) { b = a; a = d; who = k; } else if (d < b) b = d; });
+    temp[i] = Math.max(temp[i], 1.2 - (b - a) / 12, .15 + .55 * noise(x / 8, y / 8)); char[i] = Math.max(char[i], .35 + .6 * noise(x / 13, y / 13)); cells[who].push(i);
+  }
+  paint(); for (const g of cells) if (g.length) breakAway(g);
+}
+
+// --------------------------------------------------------------------- the gas
+// Each frame the last one is carried upwards, stirred and cooled, then new gas
+// is added where the flow meets the hull. That gives one continuous flame.
+const GW = 400, GH = 250, gas = sheet(GW, GH), gasCtx = gas.getContext('2d'), old = sheet(GW, GH), oldCtx = old.getContext('2d');
+function puff(inner, outer) { const s = sheet(32, 32), g = s.getContext('2d'), r = g.createRadialGradient(16, 16, 0, 16, 16, 16); r.addColorStop(0, `rgba(${inner},1)`); r.addColorStop(.45, `rgba(${outer},.4)`); r.addColorStop(1, `rgba(${outer},0)`); g.fillStyle = r; g.fillRect(0, 0, 32, 32); return s; }
+const THIN = puff('255,150,130', '215,70,80'), HOT = puff('255,238,215', '255,140,80'), METAL = puff('255,235,170', '255,130,30');
+
+function flow() {
+  oldCtx.globalCompositeOperation = 'copy'; oldCtx.drawImage(gas, 0, 0);
+  gasCtx.globalCompositeOperation = 'source-over'; gasCtx.fillStyle = '#000'; gasCtx.fillRect(0, 0, GW, GH);
+  const rise = 7, strip = 3;
+  for (let y = 0; y < GH; y += strip) {
+    const far = clamp((GH * .6 - y) / GH, 0, 1), stir = (noise(y * .045 + S.t * 8, 3) - .5) * 6 * far + (noise(y * .16 + S.t * 14, 9) - .5) * 4 * far;
+    const pull = 5.5 * smooth(far * 2.2);
+    gasCtx.drawImage(old, 0, y + rise, GW, strip, stir + pull / 2, y, GW - pull, strip);
+  }
+  gasCtx.globalCompositeOperation = 'multiply'; gasCtx.fillStyle = 'rgb(240,223,219)'; gasCtx.fillRect(0, 0, GW, GH);
+  gasCtx.globalCompositeOperation = 'lighter';
+  const kx = GW / W, ky = GH / H;
+  S.hits.forEach((h, n) => {
+    if (n % 2) return;
+    const [x, y] = toScreen(h.gx, h.gy), streak = noise(n * .17, S.t * 9), edge = .22 + .78 * Math.min(1, Math.abs(x - cx()) / unit()) ** 2;
+    const r = 5 + 6 * S.heat;
+    gasCtx.globalAlpha = clamp(S.heat * edge * (.06 + .62 * streak * streak), 0, 1);
+    gasCtx.drawImage(S.heat > .3 ? HOT : THIN, x * kx - r / 2, y * ky - r / 2 - rnd(7), r, r * 2.2);
+    if (S.bare > .2 && streak > .5) { gasCtx.globalAlpha = clamp(S.heat * S.bare * (streak - .4), 0, 1); gasCtx.drawImage(METAL, x * kx - r / 2, y * ky - r / 2, r, r * 1.6); }
+  });
+  for (const b of S.bits) { const r = 2 + b.size * unit() / G * kx * .8, f = 1 - b.age / b.life; gasCtx.globalAlpha = clamp(f * .5, 0, 1); gasCtx.drawImage(METAL, b.x * kx - r / 2 + rnd(-1, 1), b.y * ky - r / 2, r, r * 1.5); }
+  gasCtx.globalAlpha = 1;
+}
+
+// ------------------------------------------------------------------ simulation
+function step(dt) {
+  S.t += dt; S.tick++;
+  const turn = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+  if (S.dead) {                      // the bare shield is stable on its own: it swings round to face the air
+    const off = ((S.angle + 180) % 360 + 360) % 360 - 180;
+    S.spin += (-off * 7 - S.spin * 2.2) * dt; S.angle += S.spin * dt;
+  } else if (S.adrift) {             // no steering left: the air throws the lopsided hull around
+    S.spin += (S.lean * (150 + 90 * noise(S.t * 1.3, 5)) * Math.min(1, S.heat * 3 + .25) - S.spin) * dt * 1.6;
+    S.angle += S.spin * dt;
+  } else { S.want += turn * 110 * dt; S.angle += clamp(S.want - S.angle, -130 * dt, 130 * dt); }
+  if (!S.done) S.alt = Math.max(8, S.alt - 4 * dt);
+  if (S.alt <= 8 && !S.dead) S.done = true;
+  S.heat = heatAt(S.alt); S.bare = exposure();
+  if (S.heat > .01) burn(dt); else S.hits = [];
+  conduct(dt);
+  if (!S.dead) {
+    if (S.tick % 10 === 0) findLoose();
+    if (!S.adrift && S.wall < LOSE_CONTROL) loseControl();
+    if (S.wall < BREAK_UP) giveWay();
+    S.shake = Math.max(S.shake, S.heat * (.25 + .5 * S.bare) + (S.adrift ? .4 : 0));
+  }
+  flow();
+  for (const q of S.sparks) { q.age += dt; q.vx *= 1 - dt; q.vy -= 260 * dt; q.x += q.vx * dt; q.y += q.vy * dt; }
+  S.sparks = S.sparks.filter((q) => q.age < q.life && q.y > -20);
+  for (const b of S.bits) {
+    b.age += dt; b.vy -= b.lift * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.r += b.spin * dt;
+    // Pieces keep burning away from the edges in.
+    b.g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 1 + b.size / 14; i++) { const a = rnd(7), w = b.art.width / 2, h = b.art.height / 2, e = 1.05 - .75 * b.age / b.life; b.g.beginPath(); b.g.arc(w + Math.cos(a) * w * e, h + Math.sin(a) * h * e, rnd(1, 2 + b.size / 13), 0, 7); b.g.fill(); }
+    if (rnd() < .5) S.sparks.push({ x: b.x, y: b.y, vx: b.vx + rnd(-30, 30), vy: b.vy - rnd(20, 160), age: 0, life: rnd(.2, .7), r: rnd(.4, 1.2) });
+  }
+  S.bits = S.bits.filter((b) => b.age < b.life && b.y > -160);
+  S.shake *= Math.exp(-6 * dt);
+}
+
+// --------------------------------------------------------------------- drawing
+/** Metal colour by temperature: dull red, orange, yellow, white. */
+function paint() {
+  const d = pixels.data;
+  for (let i = 0; i < N * N; i++) {
+    const o = i * 4, hasSkin = skin[i] > 0;
+    if (!hasSkin && !(frame[i] > 0)) { d[o + 3] = 0; continue; }
+    const art = hasSkin ? skinArt : frameArt, t = temp[i], burnt = 1 - .8 * smooth(char[i] * (isShield[i] ? .7 : 1.5));
+    d[o] = clamp(art[o] * burnt + 265 * smooth((t - .16) / .42), 0, 255);
+    d[o + 1] = clamp(art[o + 1] * burnt + 225 * smooth((t - .4) / .7), 0, 255);
+    d[o + 2] = clamp(art[o + 2] * burnt + 190 * smooth((t - .75) / .7), 0, 255);
+    d[o + 3] = hasSkin ? Math.min(art[o + 3], isShield[i] ? 255 : 90 + 400 * skin[i]) : 255;
+  }
+}
+const stars = Array.from({ length: 150 }, () => [rnd(), rnd(), rnd(.2, 1)]);
+
+function draw() {
+  const air = Math.exp(-S.alt / 9), u = unit();
+  c.save();
+  c.fillStyle = `rgb(${Math.round(4 + 55 * air)},${Math.round(6 + 100 * air)},${Math.round(12 + 160 * air)})`; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#fff'; for (const s of stars) { c.globalAlpha = s[2] * .8 * (1 - air); c.fillRect(s[0] * W, s[1] * H, 1.2, 1.2); }
+  c.globalAlpha = 1;
+  const limb = c.createLinearGradient(0, H * .72, 0, H); limb.addColorStop(0, 'rgba(40,100,190,0)'); limb.addColorStop(1, `rgba(70,140,220,${.16 + .3 * air})`); c.fillStyle = limb; c.fillRect(0, H * .72, W, H * .28);
+  if (!calm) c.translate(rnd(-1, 1) * S.shake * 1.6, rnd(-1, 1) * S.shake * 1.6);
+  if (!S.dead && !S.done) { // which way the air is coming from
+    c.strokeStyle = 'rgba(160,200,245,.4)'; c.lineWidth = 1.5; c.lineCap = 'round';
+    for (const k of [-1, 0, 1]) { const x = cx() + k * u * 1.4, y = H * .98 - (S.t * 35 % (H * .05)), l = u * .4; c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - l); c.moveTo(x - 5, y - l + 6); c.lineTo(x, y - l); c.lineTo(x + 5, y - l + 6); c.stroke(); }
+  }
+  c.globalCompositeOperation = 'lighter'; c.drawImage(gas, 0, 0, W, H);
+  c.globalAlpha = .35; c.filter = 'none'; c.drawImage(gas, -W * .012, -H * .012, W * 1.024, H * 1.024); c.globalAlpha = 1;
+  c.globalCompositeOperation = 'lighter'; c.lineCap = 'round';
+  for (const q of S.sparks) { const f = 1 - q.age / q.life; c.strokeStyle = `rgba(255,${Math.round(90 + 150 * f)},${Math.round(20 + 150 * f * f)},${f})`; c.lineWidth = q.r; c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(q.x - q.vx * .018, q.y - q.vy * .018); c.stroke(); }
+  c.globalCompositeOperation = 'source-over';
+  {
+    paint(); craftCtx.putImageData(pixels, 0, 0);
+    c.save(); c.translate(cx(), cy()); c.rotate(S.angle * DEG); c.scale(u / G, u / G); c.drawImage(craft, -MID, -MID); c.restore();
+    // The compressed gas right against the surface, brightest where it is square on.
+    c.globalCompositeOperation = 'lighter';
+    S.hits.forEach((h, n) => {
+      if (n % 3) return;
+      const [x, y] = toScreen(h.gx, h.gy), r = u * (.09 + .07 * S.heat);
+      c.globalAlpha = clamp(Math.sqrt(S.heat) * (.08 + .3 * h.square) * (.5 + h.flux * .5), 0, 1); c.drawImage(S.heat > .2 ? HOT : THIN, x - r, y - r * .35, r * 2, r * 1.7);
+    });
+    c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  }
+  for (const b of S.bits) { c.save(); c.globalAlpha = clamp((1 - b.age / b.life) * 2.5, 0, 1); c.translate(b.x, b.y); c.rotate(b.r); c.scale(u / G, u / G); c.drawImage(b.art, -b.art.width / 2, -b.art.height / 2); c.restore(); }
+  c.restore();
+}
+
+let shown = '';
+function readout() {
+  $('heat').style.width = S.heat * 100 + '%';
+  $('heat').style.background = S.bare > .3 ? '#e24b4a' : '#ef9f27';
+  $('alt').textContent = Math.round(S.alt) + ' km';
+  for (const id of ['left', 'right', 'shieldFirst', 'noseFirst']) $(id).setAttribute('aria-disabled', S.adrift && !S.dead);
+  const text = S.dead ? (shieldOn() ? 'The capsule burned through and broke up. The shield survived, but it was facing the wrong way.' : 'The capsule broke up: there was no heat shield.')
+    : S.done ? (S.adrift ? 'Through the heat, but the steering burned away.' : S.wall < .97 ? 'Through the heat, but look at that hull.' : 'Through the heat. Next stop: parachute.')
+    : S.heat < .03 ? 'Air is starting to bite. Point the shield down, into the airflow.'
+    : S.bare > .3 || S.adrift ? (shieldOn() ? (S.adrift ? 'The hull is burning through!' : 'The hull is burning through. Turn the shield into the airflow!') : 'No shield: the bare hull is taking all the heat.')
+    : 'The shield is taking the heat. Hold it there.';
+  if (text !== shown) $('msg').textContent = shown = text;
+}
+
+// Input: every action has a button and a key.
+const held = new Set();
+for (const id of ['left', 'right']) {
+  $(id).addEventListener('pointerdown', (e) => { $(id).setPointerCapture(e.pointerId); held.add(id); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) $(id).addEventListener(ev, () => held.delete(id));
+}
+const face = (deg) => { if (S.adrift && !S.dead) return; S.want = S.angle + (((deg - S.angle) % 360) + 540) % 360 - 180; if (S.dead || S.done) restart(); };
+const ACTIONS = {
+  shieldFirst: () => face(0), noseFirst: () => face(180),
+  shield: () => { $('shield').setAttribute('aria-pressed', !shieldOn()); restart(); },
+  again: restart,
+};
+for (const id in ACTIONS) $(id).onclick = ACTIONS[id];
+const KEYS = { 1: 'shieldFirst', 2: 'noseFirst', h: 'shield', r: 'again' };
+addEventListener('keydown', (e) => { const k = e.key.toLowerCase(); if (k === 'a') held.add('left'); if (k === 'd') held.add('right'); if (KEYS[k] && !e.repeat && !e.metaKey && !e.ctrlKey) ACTIONS[KEYS[k]](); });
+addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (k === 'a') held.delete('left'); if (k === 'd') held.delete('right'); });
+addEventListener('blur', () => held.clear());
+
+function syncSize() {
+  const r = canvas.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); if (!r.width) return;
+  W = r.width; H = r.height; const w = Math.round(W * d), h = Math.round(H * d);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } c.setTransform(d, 0, 0, d, 0, 0);
+}
+restart();
+let last = performance.now();
+function loop(now) { syncSize(); if (W) { step(clamp((now - last) / 1000, 0, .05)); draw(); readout(); } last = now; requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script>
+</html>
