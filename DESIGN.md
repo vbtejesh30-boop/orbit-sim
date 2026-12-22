@@ -301,9 +301,11 @@ Max payload by engine: sea-level bell 4325 kg, vacuum bell 4425 kg, mid-altitude
 bell 4775 kg, aerospike 5725 kg. Restricting it to tier-1 tanks is the whole
 mechanism: tier-3 tanks push a bell to 7.8 t and the mission teaches nothing.
 
-**These figures assume exactly 20 t of propellant.** With no size limit a bell can
-simply carry more: at 23 t the mid-altitude bell lifts 5700 kg and beats the
-mission. See the open question in section 15 before building mission 8.
+**Mission 8 supplies 20 t of propellant, and no more.** That is this mission's
+challenge, stated in its brief ("same fuel for everyone, now choose the engine").
+It is not a building limit and applies to no other mission. Without it a bell
+simply carries more: at 23 t the mid-altitude bell lifts 5700 kg and beats it.
+Suggested display: a fuel gauge for the whole rocket that fills to 20 t.
 
 **Deferred to the first update:** rendezvous (needs a target object, phasing and
 the hardest planning UI in the game, and carries none of the engine or staging
@@ -609,7 +611,9 @@ So staging is **rewarded** before the Moon and only becomes hard to avoid there:
 restriction. The debrief carries the lesson: how much empty tank went to orbit
 and what it cost in speed.
 
-**Open: what keeps mission 8 aerospike-only.** Max payload on one stage, tier 1:
+**Mission 8 fixes the propellant at 20 t**, decided because with no size limit a
+bell can otherwise carry its way past the aerospike. Max payload on one stage,
+tier 1:
 
 | Propellant | Best bell | Aerospike |
 |---|---|---|
@@ -617,9 +621,8 @@ and what it cost in speed.
 | 23 t | 5700 kg | 6775 kg |
 | 26 t | 6625 kg | 7850 kg |
 
-The aerospike always wins at equal propellant, so the mission needs the propellant
-fixed. Proposed: its brief supplies 20 t of propellant, as that mission's
-challenge and not a building limit. Not decided. Does not affect slice 1.
+At equal propellant the aerospike always wins. The test suite should check that at
+20 t it reaches orbit with 5250 kg and every bell falls short.
 
 **Tank sizes.** Tank propellant should come from volume times density (kg/m3:
 kerolox 1024, methalox 833, hydrolox 361, hypergolic 1173, solid 1750). That is
