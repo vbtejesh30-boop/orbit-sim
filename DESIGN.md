@@ -80,7 +80,7 @@ no heat shield on a craft that will reenter. Let them fly it and find out.
 
 **Parts for v1:** command pod, tanks in a few sizes per fuel type, the engine
 roster below, stage separators, steering thrusters, solar panels (needed for
-ion), landing legs, heat shield, parachute.
+ion), landing legs, heat shield, parachute, fins.
 
 **Stats panel:** mass, speed budget, liftoff power, cost. All as bars, with
 exact figures one tap away.
@@ -122,6 +122,24 @@ flight**: no bar, no number, no threshold message. The player reads it from the
 burning hull and the dead steering, whose buttons grey out so it does not look
 like a bug. The debrief may name it afterwards. It is one craft-wide number, so
 there is still no per-part heating.
+
+**The air turns the craft, all the time, on the way up and down.** The heavy end
+leads. A capsule with its weight low, by the shield, swings shield first on its
+own (nose pointing retrograde). A top-heavy one swings nose first and burns, so
+the lesson is mostly about the build, and the fix is in the builder.
+
+- The turning push grows with air density times speed squared, and with how far
+  the craft is off its stable heading.
+- Thrusters have a fixed limit. High up they can hold any heading; lower down
+  the air overpowers them. Facing the unstable way also buffets the craft.
+- With no input, thrusters only steady the craft and let the air turn it.
+- After control is lost, only the air acts, unevenly on a chewed-up hull.
+- `compile()` must supply the centre of mass and the centre of pressure from the
+  parts. Going up, a rocket with its weight too low wants to flip, so v1 needs
+  fins as a part. Build this with the reentry slice.
+
+The debrief names the cause: "Too much weight in the nose, so the air turned it
+nose first. Next time, put the weight low."
 
 Crash rule: landing speed threshold. No structural failure in v1.
 
