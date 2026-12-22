@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Sim: engine start and shutdown</title>
+<!--
+  Reference for engine start, steady running and shutdown. NOT part of the game.
+  See DESIGN.md section 10. Sequences and look follow real footage: a kerolox
+  launch, a hydrolox start and test-stand run, and an upper stage lighting up.
+  Air pressure is a stand-in here; the game reads it from the simulation.
+-->
+<style>
+  body { margin: 0; padding: 12px; background: #0d1017; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+  main { max-width: 820px; margin: auto; }
+  canvas { width: 100%; aspect-ratio: 1/1; max-height: 72vh; display: block; border-radius: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1b212d; border: 1px solid #3a4356; border-radius: 8px; }
+  button[aria-pressed=true] { background: #2d4a7a; }
+  input[type=range] { flex: 1; min-width: 150px; min-height: 44px; }
+  output { min-width: 52px; }
+  #msg { min-height: 1.5em; margin: 12px 0 0; }
+  small { color: #a3acbd; }
+</style>
+<main>
+  <canvas id="view" role="img" aria-label="A rocket engine"></canvas>
+  <p id="msg" aria-live="polite"></p>
+  <div class="row">
+    <button id="kerolox" aria-pressed="true">Kerolox</button>
+    <button id="hydrolox" aria-pressed="false">Hydrolox</button>
+    <button id="space" aria-pressed="false">Space engine</button>
+  </div>
+  <div class="row">
+    <button id="engine" aria-pressed="false">Start engine</button>
+    <button id="zoom" aria-pressed="false">Whole rocket</button>
+    <button id="slow" aria-pressed="false">Slow motion</button>
+  </div>
+  <div class="row"><label for="alt">Altitude</label><input type="range" id="alt" min="0" max="70" step="1" value="0"><output id="altOut" for="alt">0 km</output></div>
+  <p><small>Keys: 1 2 3 choose engine, Space start and stop, Z whole rocket, M slow motion, up and down arrows altitude.</small></p>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('view'), c = canvas.getContext('2d');
+let W = 0, H = 0;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const ramp = (t, a, b) => smooth((t - a) / (b - a));
+const bump = (t, at, w) => Math.exp(-(((t - at) / w) ** 2));
+const lerp = (a, b, k) => a + (b - a) * k;
+const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const sheet = (w, h) => { const s = document.createElement('canvas'); s.width = w; s.height = h; return s; };
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lattice = Float32Array.from({ length: 4096 }, () => Math.random());
+function noise(x, y = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(x - xi), v = smooth(y - yi);
+  const at = (a, b) => lattice[((a * 73) ^ (b * 179)) & 4095];
+  return lerp(lerp(at(xi, yi), at(xi + 1, yi), u), lerp(at(xi, yi + 1), at(xi + 1, yi + 1), u), v);
+}
+const fbm = (x, y) => .5 * noise(x, y) + .27 * noise(x * 2.1, y * 2.1) + .15 * noise(x * 4.3, y * 4.3) + .08 * noise(x * 8.7, y * 8.7);
+
+// -------------------------------------------------------------------- textures
+/** Billowing puffs with real structure in them, not soft round dots. */
+function puffs(colour) {
+  return Array.from({ length: 4 }, (_, n) => {
+    const S = 96, s = sheet(S, S), g = s.getContext('2d'), d = g.createImageData(S, S);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const r = Math.hypot(x - S / 2, y - S / 2) / (S / 2), f = fbm(x / 15 + n * 31, y / 15 + n * 17);
+      const k = clamp((f - .24 - .55 * r * r) * 3.6, 0, 1) * smooth((1 - r) * 3), [R, G, B] = colour(k, f), o = (y * S + x) * 4;
+      d.data[o] = R; d.data[o + 1] = G; d.data[o + 2] = B; d.data[o + 3] = k * 255;
+    }
+    g.putImageData(d, 0, 0); return s;
+  });
+}
+const PUFF = {
+  vapour: puffs((k, f) => { const v = 176 + 79 * smooth((f - .3) * 2.6); return [v * .97, v, v]; }),
+  soot: puffs((k, f) => { const v = 5 + 42 * smooth((f - .4) * 3); return [v * 1.12, v, v * .9]; }),
+  fire: puffs((k) => [255, 70 + 165 * k * k, 12 + 120 * k ** 4]),
+  ember: puffs((k) => [150 + 90 * k, 40 + 50 * k, 14 + 12 * k]),
+  mist: puffs(() => [170, 180, 195]),
+};
+/** One row of a plume, soft at its edges. Stretched to whatever width it needs. */
+function strip(colour, profile) {
+  const s = sheet(96, 1), g = s.getContext('2d'), d = g.createImageData(96, 1);
+  for (let x = 0; x < 96; x++) { const e = Math.abs(x - 47.5) / 47.5; d.data.set([...colour, 255 * clamp(profile(e), 0, 1)], x * 4); }
+  g.putImageData(d, 0, 0); return s;
+}
+const solid = (e) => smooth((1 - e) * 3.2), core = (e) => Math.exp(-e * e * 5), hollow = (e) => solid(e) * (.28 + .72 * e ** 4);
+const ROW = {
+  red: strip([225, 52, 26], solid), orange: strip([255, 118, 34], solid), yellow: strip([255, 196, 84], solid), hot: strip([255, 240, 205], core),
+  rim: strip([255, 112, 52], hollow), pink: strip([255, 150, 118], hollow), dark: strip([38, 20, 12], solid), green: strip([176, 225, 118], solid), blue: strip([150, 165, 255], core),
+  cream: strip([255, 206, 164], (e) => smooth((1 - e) * 1.25)), amber: strip([255, 132, 62], (e) => smooth((1 - e) * 1.5) * (.35 + .65 * e * e)), flash: strip([255, 176, 84], (e) => smooth((1 - e) * 1.4)),
+};
+function glow(colour) { const s = sheet(64, 64), g = s.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, `rgba(${colour},1)`); r.addColorStop(.35, `rgba(${colour},.42)`); r.addColorStop(1, `rgba(${colour},0)`); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return s; }
+const GLOW = { white: glow('255,250,242'), violet: glow('206,205,255'), orange: glow('255,140,60'), green: glow('190,235,130'), teal: glow('176,226,232'), red: glow('255,70,30') };
+
+// ----------------------------------------------------------------------- state
+const S = { kind: 'kerolox', on: false, tOn: 0, tOff: 99, jet0: 0, p0: 0, t: 0, alt: 0, smoke: [], sparks: [], bellHeat: 0, frost: 0, shake: 0, light: 0 };
+function reset(kind) { Object.assign(S, { kind, on: false, tOn: 0, tOff: 99, jet0: 0, p0: 0, smoke: [], sparks: [], bellHeat: 0, frost: kind === 'hydrolox' ? .45 : 0, light: 0 }); wipe(); }
+const air = () => Math.exp(-S.alt / 5);
+const flicker = () => 1 + .035 * Math.sin(S.t * 71) + .03 * Math.sin(S.t * 43) + .05 * (noise(S.t * 24, 2) - .5);
+
+/** Chamber pressure, 0 to 1, and how far the flow has turned into a clean jet. */
+function running() {
+  const k = S.kind, t = S.tOn, o = S.tOff;
+  if (S.on) return k === 'hydrolox' ? { P: ramp(t, 1.6, 3.7), jet: ramp(t, 2.85, 3.15) } : k === 'kerolox' ? { P: ramp(t, .5, 2.7), jet: ramp(t, 1.6, 2.6) } : { P: ramp(t, 1.75, 2.15), jet: ramp(t, 1.8, 2.5) };
+  return k === 'hydrolox' ? { P: S.p0 * Math.exp(-o * 4), jet: S.jet0 * (1 - ramp(o, .16, .3)) } : k === 'kerolox' ? { P: S.p0 * Math.exp(-o * 5), jet: S.jet0 * (1 - ramp(o, .05, .4)) } : { P: S.p0 * Math.exp(-o * 7), jet: S.jet0 * (1 - ramp(o, 0, .3)) };
+}
+
+const BELL = { kerolox: 1.75, hydrolox: 2.2, space: 2.7 };          // bell length, in exit half-widths
+function layout() {
+  const far = $('zoom').getAttribute('aria-pressed') === 'true', u = H * (far ? .026 : S.kind === 'space' ? .125 : .115);
+  return { far, u, x: W / 2, y: far ? H * .47 : H * .1 + u * BELL[S.kind] + u * .75 };
+}
+
+// ------------------------------------------------------------------ simulation
+function puff(kind, x, y, vx, vy, r, life, a, o = {}) { if (S.smoke.length < 420) S.smoke.push({ kind, x, y, vx, vy, r, life, a, age: 0, rot: rnd(7), spin: rnd(-1, 1), n: Math.floor(rnd(4)), grow: 1.4, lift: 0, drag: 1, front: false, ...o }); }
+const often = (rate, dt) => { const n = rate * dt; return Math.floor(n) + (rnd() < n % 1 ? 1 : 0); };
+
+function step(dt) {
+  S.t += dt; if (S.on) S.tOn += dt; else S.tOff += dt;
+  const { u, x, y } = layout(), { P, jet } = running(), t = S.tOn, o = S.tOff, p = air(), lb = BELL[S.kind] * u;
+  const many = (rate, make) => { for (let i = often(rate, dt); i > 0; i--) make(); };
+  const across = () => rnd(-1, 1);
+
+  if (S.kind === 'hydrolox') {
+    if (S.on && t < 2.5) many(300 * (1 - ramp(t, 1.9, 2.5)), () => { const s = rnd() < .5 ? -1 : 1; S.sparks.push({ x: x + s * u * 2.6, y: y + u * rnd(.35, .6), vx: -s * u * rnd(3, 9), vy: u * rnd(-1.6, 1.6), age: 0, life: rnd(.35, .8), r: rnd(.6, 1.6) }); });
+    if (S.on && t > .4 && t < 1.05) many(110, () => puff('vapour', x + across() * u * .7, y + u * .1, across() * u * 1.3, u * rnd(2.5, 5.5), u * rnd(.35, .7), rnd(.5, 1), .8, { drag: 1.8 }));
+    if (S.on && t > 1.0 && t < 2.9) many(30, () => puff('fire', x + across() * u * .9, y + u * rnd(.3, 1.6), across() * u * .8, u * rnd(1, 3), u * rnd(.4, .8), rnd(.3, .6), .4));
+    if (S.on && t > 1.45 && t < 1.95) many(170, () => { const s = across(); puff('fire', x + s * u, y + u * rnd(.1, .9), s * u * rnd(1, 4), u * rnd(-2.5, 2), u * rnd(.5, 1.1), rnd(.4, .9), .85, { lift: u * 5, front: rnd() < .3 }); });
+    // Cold bell: frost, and vapour that slides down it and drips off the rim.
+    S.frost += ((S.on || o < 9 ? 1 : .45) - S.frost) * dt * .5;
+    const cold = p ** .5 * (S.on ? .55 + .45 * ramp(t, 2, 4) : o < 9 ? 1 : .3);
+    many(26 * cold, () => { const k = rnd(), s = rnd() < .5 ? -1 : 1; puff('vapour', x + s * bellHalf(k) * u * rnd(.55, 1.1), y - lb * (1 - k), s * u * rnd(0, .35), u * rnd(.2, .9), u * rnd(.18, .4), rnd(.7, 1.5), .42, { front: rnd() < .55 }); });
+    many(24 * cold, () => puff('vapour', x + across() * u, y + u * .05, across() * u * .15, u * rnd(.8, 2.2), u * rnd(.07, .17), rnd(.25, .5), .8, { front: true }));
+    if (!S.on && S.jet0 > .3) {
+      many(120 * ramp(o, .85, 1.2) * (1 - ramp(o, 1.7, 2.6)), () => puff('fire', x + across() * u * 1.05, y + u * rnd(0, 1.6), across() * u * .5, u * rnd(.4, 2.2), u * rnd(.25, .6), rnd(.25, .55), .8, { lift: u * 2.4 }));
+      many(22 * ramp(o, 1.8, 2.4) * (1 - ramp(o, 4.5, 6)), () => puff('fire', x + across() * u * .5, y + u * rnd(1.4, 3), 0, u * rnd(.5, 1.6), u * rnd(.25, .5), rnd(.3, .6), .5, { lift: u * 2 }));
+      many(60 * ramp(o, 1.1, 1.8) * (1 - ramp(o, 5, 8)) * p ** .5, () => puff('vapour', x + across() * u * .8, y + u * .1, across() * u * .5, u * rnd(.8, 2.4), u * rnd(.25, .55), rnd(.7, 1.4), .6));
+    }
+  } else if (S.kind === 'kerolox') {
+    if (S.on) {
+      const early = 1 - ramp(t, 1.5, 2.5);
+      many(110 * early * ramp(t, .05, .3), () => { const s = across(); puff('fire', x + s * u * .8, y + u * rnd(.1, 1), s * u * rnd(.8, 3.4), u * rnd(-.5, 3.4), u * rnd(.5, 1.05), rnd(.4, .85), .85, { lift: u * 5 }); });
+      many(95 * early * ramp(t, .15, .5) * (.25 + .75 * p), () => { const s = across(); puff('soot', x + s * u * 1.1, y + u * rnd(.2, 1.7), s * u * rnd(1, 3.6), u * rnd(-1.6, 1.8), u * rnd(.6, 1.2), rnd(1.1, 2.1), .85, { lift: u * 3, front: rnd() < .35 }); });
+    } else if (S.jet0 > .3) {
+      many(95 * (1 - ramp(o, .6, 1.7)), () => puff('fire', x + across() * u * .85, y + u * rnd(0, 1.3), across() * u * .5, u * rnd(.6, 3), u * rnd(.3, .75), rnd(.3, .6), .8, { lift: u * 3 }));
+      many(42 * ramp(o, .3, .8) * (1 - ramp(o, 2.4, 4.4)) * (.2 + .8 * p), () => puff('soot', x + across() * u * .7, y + u * rnd(.1, .9), across() * u * .6, u * rnd(.3, 1.6), u * rnd(.35, .7), rnd(1, 2), .6, { lift: u * 1.8 }));
+    }
+    many(26 * jet * p, () => { const s = rnd() < .5 ? -1 : 1; puff('soot', x + s * u * rnd(1.1, 1.7), y + u * rnd(4.5, 7), s * u * rnd(.2, 1), u * rnd(5, 8), u * rnd(.5, .9), rnd(.4, .8), .3); });
+  } else {
+    many(S.on && t < 1.8 ? 55 * ramp(t, .1, .5) : !S.on && o < 1.2 && S.jet0 ? 60 : 0, () => { const a = across() * 1.05, v = u * rnd(1.5, 3.6); puff('mist', x + across() * u * .6, y, Math.sin(a) * v, Math.cos(a) * v, u * rnd(.4, .8), rnd(.7, 1.3), .22, { drag: 0, grow: 2 }); });
+    const burst = S.on ? bump(t, 1.95, .16) : 0;
+    many(230 * burst, () => { const a = across() * 1.3, v = u * rnd(3, 9); puff('fire', x + across() * u * .5, y, Math.sin(a) * v, Math.cos(a) * v, u * rnd(.5, 1), rnd(.2, .45), .55, { drag: 0 }); });
+    S.bellHeat += (S.on && t > 3 ? dt / 5 : -dt / 7); S.bellHeat = clamp(S.bellHeat, 0, S.on ? .95 : 1);
+  }
+  for (const q of S.smoke) { q.age += dt; const k = Math.exp(-q.drag * dt); q.vx *= k; q.vy = q.vy * k - q.lift * dt * (.15 + .85 * p); q.x += q.vx * dt; q.y += q.vy * dt; q.rot += q.spin * dt; }
+  S.smoke = S.smoke.filter((q) => q.age < q.life);
+  for (const q of S.sparks) { q.age += dt; q.vy += u * 5 * dt; q.vx *= 1 - .9 * dt; q.x += q.vx * dt; q.y += q.vy * dt; }
+  S.sparks = S.sparks.filter((q) => q.age < q.life);
+
+  const bright = S.kind === 'hydrolox' ? .75 * jet * P + .5 * lazy().burst + .3 * lazy().yellow : S.kind === 'kerolox' ? jet * P + .25 * (S.on ? ramp(t, .2, .8) * (1 - jet) : 0) : .55 * jet + bump(S.on ? t : 9, 1.95, .14);
+  S.light += (bright - S.light) * Math.min(1, dt * 14);
+  S.shake = P * p * (S.kind === 'space' ? .5 + separation() : 1);
+  flow();
+}
+/** Hydrolox before and after its clean jet: soft flame filling the whole rim. */
+function lazy() {
+  const t = S.tOn, o = S.tOff;
+  return S.on ? { red: ramp(t, .85, 1.4) * (1 - ramp(t, 2.9, 3.2)), burst: bump(t, 1.72, .16), yellow: 0 }
+    : { red: S.jet0 * ramp(o, .9, 1.3) * (1 - ramp(o, 2, 3)) * .5, burst: 0, yellow: S.jet0 * ramp(o, .16, .28) * (1 - ramp(o, 1.0, 1.45)) };
+}
+/** Space engines near the ground: the air squeezes the flow off the bell wall. */
+const separation = () => (S.kind === 'space' ? smooth((air() - .22) / .4) : 0);
+
+// ------------------------------------------------------------------- the flame
+// Rows of flame are painted into a small buffer that keeps flowing downwards,
+// stretching and cooling, so the turbulence streams instead of twinkling.
+// The buffer covers a square as wide as the view, from the top. Always draw it W by W, never
+// W by H: the view is often wider than tall, and squashing it lifts the flame off the nozzle.
+const GW = 420, GH = 420, gas = sheet(GW, GH), gx = gas.getContext('2d'), old = sheet(GW, GH), ox = old.getContext('2d');
+const tiny = sheet(52, 52), tx = tiny.getContext('2d'), show = sheet(GW, GH), sx = show.getContext('2d');
+/** The flame, minus the last few levels that 8-bit rounding leaves behind as a grey ghost. */
+function clean() {
+  sx.globalCompositeOperation = 'copy'; sx.drawImage(gas, 0, 0); sx.fillStyle = 'rgb(7,7,7)';
+  sx.globalCompositeOperation = 'lighten'; sx.fillRect(0, 0, GW, GH); sx.globalCompositeOperation = 'difference'; sx.fillRect(0, 0, GW, GH);
+}
+function wipe() { gx.globalCompositeOperation = 'source-over'; gx.globalAlpha = 1; gx.fillStyle = '#000'; gx.fillRect(0, 0, GW, GH); }
+
+const thinness = () => smooth((1 - air()) * 1.4 - .3);
+const veil = (colour) => strip(colour, (e) => smooth((1 - e) * 1.5) * (.62 + .38 * e * e));
+const VEIL = { kerolox: [veil([255, 158, 84]), .9, 24], hydrolox: [veil([190, 196, 250]), .62, 24], space: [veil([255, 214, 180]), .68, 17] };
+/**
+ * The see-through umbrella in thin air. Too faint for the flame buffer, whose rounding turns it
+ * into coloured steps, so it is drawn straight to the screen: nothing swirls up there anyway.
+ */
+function umbrella({ u, x, y }) {
+  const { jet } = running(), s = 1 - air(), a = jet * thinness() * flicker(); if (a < .01) return;
+  const [art, strength, len] = VEIL[S.kind], flare = S.kind === 'space' ? .5 + 4.5 * s ** 1.3 : .3 + 11 * s ** 1.3, h = Math.max(1, Math.round(u / 24));
+  c.globalCompositeOperation = 'lighter';
+  for (let v = 0; v < len * u && y + v < H; v += h) {
+    const d = v / u, w = u * (1 + flare * (d / len) ** (1 - .5 * s)), sooty = S.kind === 'kerolox' ? lerp(.3, 1, smooth(d / 2.5)) : 1;
+    c.globalAlpha = a * strength * sooty * (1 - d / len) ** 1.4; c.drawImage(art, x - w, Math.round(y) + v, w * 2, h);
+  }
+  c.globalAlpha = 1;
+}
+function flow() {
+  const L = layout(), k = GW / W, u = L.u * k, x = L.x * k, y0 = L.y * k, { P, jet } = running(), p = air(), s = 1 - p, T = S.t;
+  const fast = u * .3 * (.3 + .7 * jet) * (calm ? .6 : 1), wide = 1 + .006 + .012 * jet * s;
+  ox.globalCompositeOperation = 'copy'; ox.drawImage(gas, 0, 0);
+  wipe(); gx.drawImage(old, x - x * wide, fast, GW * wide, GH);
+  gx.globalCompositeOperation = 'multiply'; const keep = Math.round(255 * (!S.on && S.tOff > 3 ? .5 : lerp(.8, .74, jet))); gx.fillStyle = `rgb(${keep},${Math.round(keep * .955)},${Math.round(keep * .93)})`; gx.fillRect(0, 0, GW, GH);
+  gx.globalCompositeOperation = 'lighter';
+  const speed = 5 + 13 * jet, rowH = Math.max(1, Math.round(u / 18)), top = Math.round(y0);
+  /** Paint rows from a to b (in exit half-widths): width, opacity and sideways drift by depth. */
+  const rows = (art, a, b, width, alpha, drift) => { for (let y = Math.round(a * u); y < b * u && top + y < GH; y += rowH) { const d = y / u, al = alpha(d); if (al <= .003) continue; const w = width(d) * u; gx.globalAlpha = Math.min(1, al); gx.drawImage(art, x - w + (drift ? drift(d) * u : 0), top + y, w * 2, rowH); } };
+  const edge = (d, seed, amp) => 1 + (1 - .96 * s ** .7) * amp * ((noise(1.1 * (d - T * speed), seed) - .5) + .7 * (noise(2.7 * (d - T * speed), seed + 7) - .5));
+  const thin = thinness(), churn = 1 - .9 * s ** .7, mottle = (d, seed) => 1 + churn * (1.1 * noise(1.6 * (d - T * speed), seed) - .55);
+  /** Three overlapping tongues with their own turbulence, so it never looks like stacked blocks. */
+  const tongues = (art, a, b, width, alpha, seed) => { for (const [i, o] of [[0, -.4], [1, .4], [2, 0]]) rows(art, a, b, (d) => width(d) * lerp(.68, 1, thin), (d) => alpha(d) * lerp(.62, .4, thin) * mottle(d + i * .7, seed + i * 5), (d) => width(d) * (o * (1 - thin) + .16 * churn * (noise(.9 * (d - T * speed), seed + i * 9) - .5))); };
+  const f = flicker();
+
+  if (S.kind === 'kerolox') {
+    const flare = .3 + 11 * s ** 1.3, wid = (d) => 1 + flare * (d / 24) ** (1 - .5 * s), len = 24 * (.55 + .45 * P), end = (d) => lerp(smooth((1 - d / len) * 2.2), clamp(1 - d / len, 0, 1) ** 1.7, thin);
+    // Cool, sooty gas lines the bell, so the flame leaves dark and catches light lower down.
+    const veil = 1.9 * lerp(.12, 1, p), lit = (d, n) => smooth((d - veil * (.55 + .5 * noise(T * 7, n))) / (1.6 + 2.6 * s));
+    const a = jet * f * .3 * (1 - thin);
+    tongues(ROW.orange, .05, len, (d) => wid(d) * (1 + .45 * smooth(d / 8) * p) * edge(d, 1, .4), (d) => a * .7 * end(d) * lerp(lit(d, 1), 1, lerp(.12, .3, s)), 3);
+    tongues(ROW.yellow, .2, len, (d) => wid(d) * .92 * edge(d, 2, .25), (d) => a * .7 * end(d) * lit(d, 2), 4);
+    rows(ROW.hot, .4, len * .75, (d) => wid(d) * .8 * edge(d, 5, .2), (d) => a * .72 * (1 - thin) * lit(d, 3) * smooth((1 - d / (len * .75)) * 1.6) * (.5 + .7 * mottle(d, 9)));
+  } else if (S.kind === 'hydrolox') {
+    const z = lazy(), flare = .2 + 11 * s ** 1.3, wid = (d) => 1 + flare * (d / 24) ** (1 - .5 * s);
+    // Before and after: a soft curtain filling the rim, with faint rings across it.
+    const rings = (d) => .86 + .14 * Math.sin(d * 9 - T * 2) * smooth(d * 2);
+    tongues(ROW.red, 0, 8, (d) => (1 + .09 * d) * edge(d, 4, .16), (d) => z.red * .15 * rings(d) * smooth((8 - d) / 6), 5);
+    tongues(ROW.orange, 0, 8, (d) => (1 + .09 * d) * edge(d, 5, .2), (d) => (z.red * .035 * smooth(d) + z.burst * .3 + z.yellow * .17) * rings(d) * smooth((8 - d) / 6), 6);
+    tongues(ROW.yellow, 0, 8, (d) => (.94 + .07 * d) * edge(d, 6, .16), (d) => (z.burst * .22 + z.yellow * .13) * rings(d) * smooth((8 - d) / 6) * lerp(.3, 1.4, smooth(d / 4)), 12);
+    // Running: almost clear at the rim, an orange sheath mixing with the air lower down.
+    const a = jet * f * (1 - thin), first = shock(0);
+    rows(ROW.pink, 0, 26, (d) => wid(d) * (1 - .1 * p * smooth(d / 1.4)) * (1 + .42 * smooth((d - 1) / 9) * p) * edge(d, 7, .1 + .16 * p), (d) => a * (.028 + .075 * smooth((d - .3) / 3) * (.3 + .7 * p)) * smooth((26 - d) / 14) * mottle(d, 8));
+    tongues(ROW.orange, first, 24, (d) => wid(d) * (.8 + .5 * smooth((d - first) / 9) * p) * edge(d, 9, .24), (d) => a * .095 * p * smooth((d - first) / 4) * smooth((24 - d) / 12), 10);
+    rows(ROW.hot, first, 22, (d) => .5 * wid(d) * (1 + .3 * smooth((d - first) / 8)), (d) => a * .15 * P * lerp(smooth((d - first) / 4), 1, p) * smooth((22 - d) / 14) * (.6 + .5 * mottle(d, 13)) * (.12 + .88 * p ** .6));
+    rows(ROW.blue, 0, 16, (d) => wid(d) * .8, (d) => a * .02 * smooth((16 - d) / 10));
+  } else {
+    const g = S.on ? ramp(S.tOn, 1, 1.12) * (1 - ramp(S.tOn, 1.72, 1.9)) : 0, burst = S.on ? bump(S.tOn, 1.95, .15) : 0, sep = separation();
+    const flare = (.5 + 11.2 * s ** 1.3 * .4), len = 15 * (.75 + .35 * s), wid = (d) => (1 - .45 * sep) * (1 - .3 * p * smooth(d / 4)) + flare * (d / 15) ** (1 - .5 * s), end = (d) => (1 - d / len) ** 1.6;
+    const sway = (d) => sep * (.1 + .16 * d) * (Math.sin(T * 9) + .5 * Math.sin(T * 23 + d));
+    rows(ROW.green, 0, 4, (d) => 1 + d * .5, (d) => g * .055 * smooth((4 - d) / 3) * (.6 + .6 * noise(T * 15, 1)));
+    rows(ROW.flash, 0, 11, (d) => (1 + d * .62) * edge(d, 3, .3), (d) => burst * .2 * smooth((11 - d) / 10) * mottle(d, 14));
+    const a = jet * f * (1 - .4 * sep * noise(T * 11, 5)) * (1 - thin);
+    rows(ROW.amber, 0, len, (d) => wid(d) * 1.08 * edge(d, 11, .05 + .4 * sep), (d) => a * lerp(.045, .2, p) * end(d), sway);
+    rows(ROW.cream, 0, len, (d) => wid(d) * edge(d, 12, .05 + .3 * sep), (d) => a * (lerp(.034, .14, p) * end(d) + .06 * Math.exp(-d * .7)), sway);
+    if (sep > .01) rows(ROW.hot, 0, 9, (d) => wid(d) * .7, (d) => a * sep * .14 * smooth((9 - d) / 6), sway);
+  }
+  gx.globalAlpha = 1;
+}
+
+/** Depth of the nth bright shock disc. It drops away as the engine pushes harder
+ *  or the air thins, and climbs back to the rim as the engine dies. */
+function shock(n) { const { P } = running(), k = Math.sqrt(Math.max(.04, P) / Math.max(air(), .02)); return (.72 + 2.5 * n) * k * (1 + .018 * Math.sin(S.t * 61 + n) + .02 * (noise(S.t * 17, n) - .5)); }
+
+function discs(ctx, L, k) {
+  const { P, jet } = running(), p = air(), seen = clamp((p - .06) / .5, 0, 1) * jet;
+  if (S.kind === 'space' || seen < .01) return;
+  const hydro = S.kind === 'hydrolox';
+  ctx.globalCompositeOperation = 'lighter';
+  for (let n = 0; n < 5; n++) {
+    const d = shock(n) + (hydro ? 0 : 2.6), u = L.u * k, y = (L.y * k) + d * u; if (y > H * k + u) break;
+    const r = u * (hydro ? .5 : .55) * (1 + .1 * n) * (.8 + .2 * Math.sqrt(P)), a = seen * (hydro ? .95 : .3) * .62 ** n * flicker(), x = L.x * k;
+    ctx.globalAlpha = clamp(a * .42, 0, 1); ctx.drawImage(hydro ? GLOW.violet : GLOW.white, x - r * 2.3, y - r * 1.3, r * 4.6, r * 3.8);
+    if (n || !hydro) { ctx.globalAlpha = clamp(a, 0, 1); ctx.drawImage(GLOW.white, x - r * 1.35, y - r * .35, r * 2.7, r * 1.5); continue; }
+    // A flat, sharp-topped cup of white-hot gas, feathered at the sides.
+    const crisp = smooth((p - .15) * 2.2); if (crisp < 1) { ctx.globalAlpha = clamp(a * (1 - crisp), 0, 1); ctx.drawImage(GLOW.white, x - r * 1.5, y - r * .4, r * 3, r * 1.8); }
+    for (const [w, o] of [[1.07, .3 * crisp], [1, .4 * crisp], [.92, .6 * crisp]]) {
+      const q = r * w, g = ctx.createLinearGradient(0, y - r * .12, 0, y + r * 2.1); g.addColorStop(0, `rgba(255,253,255,${clamp(a * o, 0, 1)})`); g.addColorStop(.4, `rgba(255,249,252,${clamp(a * o * .7, 0, 1)})`); g.addColorStop(1, 'rgba(255,235,225,0)');
+      ctx.globalAlpha = 1; ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - q, y); ctx.quadraticCurveTo(x, y - r * .18, x + q, y); ctx.quadraticCurveTo(x + q * .82, y + r * .8, x + q * .8, y + r * 2.1); ctx.lineTo(x - q * .8, y + r * 2.1); ctx.quadraticCurveTo(x - q * .82, y + r * .8, x - q, y); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ------------------------------------------------------------------ the engine
+const bellHalf = (k) => lerp(.27, 1, 1 - (1 - k) ** (S.kind === 'space' ? 1.9 : 2.1));   // 0 throat, 1 rim
+function bellPath(u, y, lb) { c.beginPath(); for (let i = 0; i <= 16; i++) c.lineTo(-bellHalf(i / 16) * u, y - lb * (1 - i / 16)); c.ellipse(0, y, u, u * .13, 0, Math.PI, 0, true); for (let i = 16; i >= 0; i--) c.lineTo(bellHalf(i / 16) * u, y - lb * (1 - i / 16)); c.closePath(); }
+
+function drawInside(L, jet, P) { // looking slightly up into the bell
+  const { u, x, y } = L, z = S.kind === 'hydrolox' ? lazy() : { red: 0, burst: 0, yellow: 0 };
+  c.save(); c.translate(x, y); c.beginPath(); c.ellipse(0, 0, u, u * .13, 0, 0, 7); c.fillStyle = '#0b0c10'; c.fill(); c.clip(); c.globalCompositeOperation = 'lighter';
+  const fill = (art, a) => { if (a > .01) { c.globalAlpha = Math.min(1, a); c.drawImage(art, -u * 1.3, -u * .5, u * 2.6, u); } };
+  fill(GLOW.red, z.red * .8); fill(GLOW.orange, z.burst + z.yellow + (S.kind === 'kerolox' ? .4 * jet + (S.on ? .7 * ramp(S.tOn, .1, .5) * (1 - jet) : 0) : .1 * jet));
+  if (S.kind === 'space') { fill(GLOW.green, S.on ? ramp(S.tOn, 1, 1.1) * (1 - ramp(S.tOn, 1.7, 1.9)) : 0); fill(GLOW.white, jet); }
+  c.restore();
+}
+
+function drawEngine(L, light) {
+  const { u, x, y, far } = L, lb = BELL[S.kind] * u, top = y - lb, dim = 1 - .55 * light * (S.kind === 'space' ? 1 : .55);
+  const tone = (r, g, b) => `rgb(${Math.round(r * dim)},${Math.round(g * dim)},${Math.round(b * dim)})`;
+  c.save(); c.translate(x, 0);
+  // Body above.
+  const bw = u * (far ? 1.55 : 2.5), bt = far ? top - H * .34 : -20, base = top - u * .62;
+  let m = c.createLinearGradient(-bw, 0, bw, 0); m.addColorStop(0, tone(110, 116, 126)); m.addColorStop(.32, tone(214, 218, 225)); m.addColorStop(.6, tone(176, 181, 190)); m.addColorStop(1, tone(74, 79, 88));
+  c.fillStyle = m; c.fillRect(-bw, bt, bw * 2, base - bt);
+  if (far) { c.beginPath(); c.moveTo(-bw, bt + .5); c.quadraticCurveTo(-bw * .7, bt - u * 3, 0, bt - u * 4.2); c.quadraticCurveTo(bw * .7, bt - u * 3, bw, bt + .5); c.fill(); c.fillStyle = tone(60, 65, 74); c.fillRect(-bw, bt + H * .13, bw * 2, 1.5); }
+  c.fillStyle = tone(46, 50, 58); c.fillRect(-bw, base - u * .14, bw * 2, u * .14);
+  // Chamber and plumbing.
+  c.fillStyle = tone(74, 78, 88); c.fillRect(-u * .3, base, u * .6, u * .7);
+  c.fillStyle = tone(98, 102, 112); c.beginPath(); c.ellipse(u * .52, base + u * .3, u * .17, u * .28, 0, 0, 7); c.fill(); c.beginPath(); c.ellipse(-u * .5, base + u * .26, u * .14, u * .22, 0, 0, 7); c.fill();
+  c.strokeStyle = tone(122, 126, 136); c.lineWidth = u * .08; c.beginPath(); c.moveTo(u * .52, base + u * .5); c.quadraticCurveTo(u * .5, top + u * .25, u * .2, top + u * .12); c.stroke();
+  // Bell.
+  m = c.createLinearGradient(-u, 0, u, 0);
+  const metal = S.kind === 'space' ? [[52, 52, 62], [104, 104, 120], [84, 84, 98], [36, 36, 44]] : S.kind === 'hydrolox' ? [[58, 66, 74], [128, 140, 150], [98, 110, 120], [40, 46, 54]] : [[54, 48, 46], [128, 118, 112], [96, 88, 84], [36, 32, 32]];
+  metal.forEach((q, i) => m.addColorStop([0, .3, .62, 1][i], tone(...q)));
+  bellPath(u, y, lb); c.fillStyle = m; c.fill(); c.save(); c.clip();
+  // Light coming up from the flame.
+  if (light > .02) { const g = c.createLinearGradient(0, y + u * .1, 0, y - lb * .6), q = S.kind === 'space' ? '190,200,230' : '255,170,90'; g.addColorStop(0, `rgba(${q},${.55 * light})`); g.addColorStop(1, `rgba(${q},0)`); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb + u * .2); }
+  // A space engine's thin bell cools by glowing: red creeps up from the rim, hottest in bands.
+  if (S.bellHeat > .01) {
+    const h = S.bellHeat, g = c.createLinearGradient(0, y + u * .13, 0, y - lb * (.12 + .7 * h));
+    g.addColorStop(0, `rgba(255,150,120,${.95 * smooth(h * 2.4)})`); g.addColorStop(.45, `rgba(214,84,64,${.75 * smooth(h * 1.8)})`); g.addColorStop(1, 'rgba(120,25,20,0)'); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb + u * .2);
+  }
+  // Its ribs are part of the metal, so they are there hot or cold.
+  if (S.kind === 'space') { c.strokeStyle = 'rgba(26,12,16,.5)'; c.lineWidth = u * .035; for (let i = -5; i <= 5; i++) { c.beginPath(); for (let k = .3; k <= 1.01; k += .1) c.lineTo(Math.sin(i * .28) * bellHalf(k) * u, y - lb * (1 - k)); c.stroke(); } }
+  const hoops = S.kind === 'hydrolox' ? 9 : S.kind === 'space' ? 7 : 5;
+  for (let i = 1; i <= hoops; i++) {
+    const k = .24 + .74 * i / hoops, w = bellHalf(k) * u, yy = y - lb * (1 - k), hot = S.kind === 'space' ? smooth((S.bellHeat * 1.3 - (1 - k)) * 3) : 0;
+    c.strokeStyle = 'rgba(16,17,22,.45)'; c.lineWidth = Math.max(.6, u * .028); c.beginPath(); c.ellipse(0, yy, w, w * .13, 0, 0, Math.PI); c.stroke();
+    c.strokeStyle = `rgba(225,230,240,${.16 * (1 - hot)})`; c.beginPath(); c.ellipse(0, yy + u * .03, w, w * .13, 0, 0, Math.PI); c.stroke();
+    if (hot) { c.strokeStyle = `rgba(255,196,165,${.85 * hot})`; c.beginPath(); c.ellipse(0, yy, w, w * .13, 0, 0, Math.PI); c.stroke(); }
+  }
+  if (S.kind === 'hydrolox') { const fr = c.createLinearGradient(0, y - lb, 0, y); fr.addColorStop(0, `rgba(226,236,242,${.5 * S.frost * dim})`); fr.addColorStop(1, `rgba(215,228,236,${.2 * S.frost * dim})`); c.fillStyle = fr; c.fillRect(-u, y - lb, u * 2, lb + u * .2); c.globalAlpha = .26 * S.frost * air() ** .3; for (let i = 0; i < 9; i++) { const r = u * (.7 + .3 * noise(i, 4)); c.drawImage(PUFF.vapour[i % 4], (noise(i * 3.7, 1) - .5) * u * 1.7 - r, y - lb * noise(i * 5.1, 8) - r, r * 2, r * 2); } c.globalAlpha = 1; }
+  c.restore();
+  // Rim, catching the light.
+  c.strokeStyle = light > .15 ? `rgba(255,${S.kind === 'space' ? '244,235' : '222,170'},${.35 + .6 * Math.min(1, light)})` : 'rgba(168,172,182,.7)'; c.lineWidth = Math.max(1, u * .035); c.beginPath(); c.ellipse(0, y, u, u * .13, 0, 0, Math.PI); c.stroke();
+  c.restore();
+}
+
+const SW = 210, dim = sheet(SW, SW), dx = dim.getContext('2d');
+/**
+ * Flame is not only light added to the sky: thick flame also hides it. The shadow is made
+ * from the flame picture, so there can never be a dark trail where there is no fire.
+ */
+function block() {
+  dx.globalCompositeOperation = 'source-over'; dx.fillStyle = '#808080'; dx.fillRect(0, 0, SW, SW);
+  dx.globalCompositeOperation = 'luminosity'; dx.drawImage(show, 0, 0, SW, SW);
+  dx.globalCompositeOperation = 'lighter'; dx.drawImage(dim, 0, 0);
+  dx.globalCompositeOperation = 'difference'; dx.fillStyle = '#fff'; dx.fillRect(0, 0, SW, SW);
+  c.globalCompositeOperation = 'multiply'; c.drawImage(dim, 0, 0, W, W); c.globalCompositeOperation = 'source-over';
+}
+
+function drawSmoke(front) {
+  for (const q of S.smoke) {
+    if (q.front !== front) continue;
+    const k = q.age / q.life, r = q.r * (1 + q.grow * k), fire = q.kind === 'fire';
+    const o = clamp(q.a * Math.min(1, k * 7) * (1 - k) ** (fire ? .8 : 1.1), 0, 1); c.globalCompositeOperation = 'source-over'; c.globalAlpha = o * (fire ? .75 : 1);
+    c.save(); c.translate(q.x, q.y); c.rotate(q.rot); if (fire) { c.globalAlpha = o * .8 * smooth((k - .25) * 2.5); c.drawImage(PUFF.ember[q.n], -r, -r, r * 2, r * 2); c.globalAlpha = o * .75 * (1 - smooth((k - .35) * 2.2)); } c.drawImage(PUFF[q.kind][q.n], -r, -r, r * 2, r * 2); if (fire) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = o * .28 * (1 - k); c.drawImage(PUFF.fire[q.n], -r, -r, r * 2, r * 2); } c.restore();
+  }
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+}
+const stars = Array.from({ length: 120 }, () => [rnd(), rnd(), rnd(.2, 1)]);
+
+function draw() {
+  const L = layout(), { u, x, y } = L, { P, jet } = running(), p = air(), light = S.light;
+  c.save();
+  // The camera stops down when the flame is blinding, so everything else darkens.
+  const expose = 1 - .42 * Math.min(1, light);
+  const g = c.createLinearGradient(0, 0, 0, H), sky = (r, gg, b, d) => `rgb(${Math.round(lerp(d, r, p) * expose)},${Math.round(lerp(d, gg, p) * expose)},${Math.round(lerp(d * 1.5, b, p) * expose)})`;
+  g.addColorStop(0, sky(50, 74, 104, 4)); g.addColorStop(1, sky(98, 116, 136, 7)); c.fillStyle = g; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#fff'; for (const s of stars) { c.globalAlpha = s[2] * (1 - p) * expose * .8; c.fillRect(s[0] * W, s[1] * H, 1.2, 1.2); } c.globalAlpha = 1;
+  if (!calm) c.translate(rnd(-1, 1) * S.shake * u * .018, rnd(-1, 1) * S.shake * u * .018);
+
+  drawInside(L, jet, P);
+  drawSmoke(false);
+  // Kerolox: the dark, sooty curtain just below the rim.
+  if (S.kind === 'kerolox' && jet > .35) for (let v = 0, h = Math.max(1, Math.round(u * .05)); v < 2.6 * u; v += h) { const d = v / u, w = u * (1 + .02 * d) * (1 + .1 * (noise(d * 3 - S.t * 16, 4) - .5)); c.globalAlpha = clamp(smooth((jet - .35) / .6) * .72 * smooth((2.6 - d) / 1.9) * (.55 + .7 * noise(d * 2 - S.t * 12, 6)) * (.35 + .65 * p), 0, 1); c.drawImage(ROW.dark, x - w, Math.round(y) + v, w * 2, h); }
+  c.globalAlpha = 1;
+
+  clean(); block();
+  // Flame, then bloom from a tiny blurred copy.
+  tx.globalCompositeOperation = 'copy'; tx.drawImage(show, 0, 0, 52, 52); discs(tx, L, 52 / W);
+  c.globalCompositeOperation = 'lighter'; c.drawImage(show, 0, 0, W, W); discs(c, L, 1);
+  c.globalCompositeOperation = 'lighter'; c.globalAlpha = .42; c.drawImage(tiny, 0, 0, W, W); c.globalAlpha = 1; umbrella(L);
+  if (S.kind === 'space') {
+    // In a vacuum the gas spills back round the rim: a pale halo behind the bell.
+    const a = jet * (1 - p) * flicker(), burst = S.on ? bump(S.tOn, 1.95, .16) : 0, gr = S.on ? ramp(S.tOn, 1, 1.12) * (1 - ramp(S.tOn, 1.72, 1.9)) : 0;
+    const ring = (art, w, h, off, al) => { c.globalAlpha = clamp(al, 0, 1); c.drawImage(art, x - w * u, y + off * u - h * u, w * 2 * u, h * 2 * u); };
+    ring(GLOW.orange, 3.1, 2.2, .35, a * .3 + burst * .9); ring(GLOW.teal, 2.2, 1.45, .12, a * .5); ring(GLOW.white, 1.55, .72, .1, a * .95 + burst); ring(GLOW.green, 1.9, 1.3, .2, gr * .75);
+    c.globalAlpha = 1;
+  }
+  if (S.kind === 'kerolox' && jet > .02) { c.globalAlpha = clamp(jet * P * p * (L.far ? .2 : .34), 0, 1); c.drawImage(GLOW.orange, x - u * 6, y - u * 2, u * 12, u * 24); c.globalAlpha = 1; }
+  c.lineCap = 'round';
+  for (const q of S.sparks) { const f = 1 - q.age / q.life; c.strokeStyle = `rgba(255,${Math.round(206 + 30 * f)},${Math.round(140 + 60 * f)},${f * .9})`; c.lineWidth = q.r; c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(q.x - q.vx * .022, q.y - q.vy * .022); c.stroke(); }
+  c.globalCompositeOperation = 'source-over';
+  drawEngine(L, Math.min(1, light));
+  drawSmoke(true);
+  c.restore();
+}
+
+// -------------------------------------------------------------------- controls
+let shown = '';
+function readout() {
+  const t = S.tOn, o = S.tOff, { jet } = running(), k = S.kind;
+  $('engine').textContent = S.on ? 'Stop engine' : 'Start engine'; $('engine').setAttribute('aria-pressed', S.on);
+  const text = k === 'hydrolox'
+    ? (S.on ? (t < .4 ? 'Sparklers burn off any stray hydrogen.' : t < 1 ? 'Freezing vapour pours out first.' : t < 1.5 ? 'It lights: a soft, see-through red.' : t < 2 ? 'The leftover hydrogen goes up in a fireball.' : jet < .5 ? 'Pressure builds.' : t < 4.2 ? 'It snaps into a clean jet, with a white-hot disc.' : 'Running. The bell is frosted because the fuel cools it.') : S.jet0 < .3 || o > 8 ? 'Hydrolox: liquid hydrogen and oxygen.' : o < .3 ? 'The disc climbs back to the rim as pressure drops.' : o < 1.4 ? 'The clean jet falls apart into flame.' : 'The last fuel burns off, and cold vapour drips out.')
+    : k === 'kerolox'
+      ? (S.on ? (t < 1.6 ? 'Dirty orange fire and black smoke at first.' : jet < .98 ? 'Pressure builds and it cleans up.' : 'Running. The flame leaves dark, then turns blinding.') : S.jet0 < .3 || o > 5 ? 'Kerolox: refined kerosene and liquid oxygen.' : 'It dies in lazy flame and smoke.')
+      : (S.on ? (separation() > .05 && t > 2 ? 'Too much air: the flame tears off the bell wall.' : t < 1 ? 'Cold gas drifts out first.' : t < 1.8 ? 'A green flash: the igniter fluid.' : t < 2.4 ? 'Ignition.' : S.bellHeat < .2 ? 'A wide, faint halo.' : 'The thin bell glows red as it heats up.') : S.jet0 < .3 || o > 8 ? 'Space engine: made for the vacuum, with a much bigger bell.' : S.bellHeat > .1 ? 'Off, but the bell stays hot.' : 'Shut down.');
+  if (text !== shown) $('msg').textContent = shown = text;
+}
+function choose(kind) { reset(kind); for (const k of ['kerolox', 'hydrolox', 'space']) $(k).setAttribute('aria-pressed', k === kind); setAlt(kind === 'space' ? 70 : 0); }
+function setAlt(v) { S.alt = clamp(v, 0, 70); $('alt').value = S.alt; $('altOut').textContent = `${S.alt} km`; }
+function flip(id) { $(id).setAttribute('aria-pressed', $(id).getAttribute('aria-pressed') !== 'true'); }
+const ACTIONS = {
+  kerolox: () => choose('kerolox'), hydrolox: () => choose('hydrolox'), space: () => choose('space'),
+  engine: () => { if (S.on) { const r = running(); S.jet0 = r.jet; S.p0 = r.P; S.on = false; S.tOff = 0; } else { S.on = true; S.tOn = 0; } },
+  zoom: () => { flip('zoom'); S.smoke = []; S.sparks = []; wipe(); }, slow: () => flip('slow'),
+};
+for (const id in ACTIONS) $(id).onclick = ACTIONS[id];
+$('alt').oninput = (e) => setAlt(+e.target.value);
+const KEYS = { 1: 'kerolox', 2: 'hydrolox', 3: 'space', ' ': 'engine', z: 'zoom', m: 'slow' };
+addEventListener('keydown', (e) => {
+  const id = KEYS[e.key.toLowerCase()];
+  if (e.target !== $('alt') && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); setAlt(S.alt + (e.key === 'ArrowUp' ? 1 : -1)); }
+  if (!id || e.repeat || e.metaKey || e.ctrlKey || (e.key === ' ' && e.target.tagName === 'BUTTON')) return;
+  e.preventDefault(); ACTIONS[id]();
+});
+function syncSize() {
+  const r = canvas.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); if (!r.width) return;
+  W = r.width; H = r.height; const w = Math.round(W * d), h = Math.round(H * d);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } c.setTransform(d, 0, 0, d, 0, 0);
+}
+reset('kerolox');
+let last = performance.now();
+function loop(now) { syncSize(); if (W) { step(clamp((now - last) / 1000, 0, .05) * ($('slow').getAttribute('aria-pressed') === 'true' ? .3 : 1)); draw(); readout(); } last = now; requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script>
+</html>

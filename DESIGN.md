@@ -437,8 +437,9 @@ starts.
 ## 10. Visual effects
 
 Open `tools/effects-prototype.html` to see the approved effects, and
-`tools/effects-reentry.html` for reentry and `tools/effects-parachute.html` for
-the parachute. They are references for the look,
+`tools/effects-reentry.html` for reentry, `tools/effects-parachute.html` for the
+parachute, and `tools/effects-engines.html` for engine start, run and shutdown.
+Where the engines file and the prototype differ, the engines file wins. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
 
@@ -453,6 +454,12 @@ copy their physics.
 - **Canvas 2D, no engine or library.** Decided after the prototype showed it is
   enough. True bloom, if wanted, is one later post-process pass. Phaser is the
   fallback if Canvas ever falls short, since it keeps the physics as it is.
+- **Exhaust must always be easy to see.** Real exhaust in space is almost invisible,
+  but players read that as a missing graphic. Keep it see-through and clearly there.
+- **One scale both ways.** Never stretch an effect buffer to the view: on a wide
+  window it lifted the flame above the nozzle. Test wide, short and phone shapes.
+- **Any dark backing comes from the flame picture itself**, or a black trail shows
+  where there is no fire.
 - **Particle counts adapt to the device**, and the reduced-motion setting turns
   off shake and flashes.
 
@@ -463,9 +470,12 @@ copy their physics.
 | Ground engine plume | Layered flame that starts at the nozzle edge. Shock diamonds near sea level stretch and fade by about 10 km. Widens a lot as air thins. |
 | Space engine plume | Bigger bell. One shape that morphs from a tight beam to a see-through umbrella opening downwards, no separate middle beam, at 40% of a ground engine's spread. Near the ground the air squeezes the flame off the bell wall: it wobbles, flickers and leaves a gap at the rim. |
 | Aerospike plume | Starts at the top of the spike and hugs it. Stays close to a column at every altitude. |
-| Colour by fuel | Kerolox orange and sooty. Hydrolox nearly invisible. Methalox blue. Hypergolic faint, with a rust-red cloud on ignition. Solid bright, sparks, thick white smoke, cannot be shut down. |
+| Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox blue. Hypergolic faint, with a rust-red cloud on ignition. Solid bright, sparks, thick white smoke, cannot be shut down. |
 | Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. |
 | Ion | Faint blue ring narrowing to a thin beam. Works only in near-vacuum. |
+| Kerolox start and stop | Orange fire and black smoke, then a clean jet. Near the ground the exhaust leaves the nozzle dark and lights up lower down. |
+| Hydrolox start and stop | Sparks, white vapour, dull red flame, fireball, then it snaps clear with a white disc below. Stopping: the disc climbs, a messy yellow flame for about 1 s, then vapour. The bell stays frosted. |
+| Space engine start and stop | Cold mist, green igniter flash, orange burst, then the umbrella. The bell glows red from the rim up after about 3 s and cools slowly. Its ribs are always drawn, hot or cold. |
 | Flameout | Sputters, collapses, vents a little vapour. |
 | Explosion in air | Rising fireball, lingering smoke, pressure ring, debris slowed by drag. |
 | Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
