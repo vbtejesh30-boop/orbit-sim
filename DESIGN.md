@@ -278,7 +278,7 @@ post-questions if a classroom pilot happens later.
 **Staging is announced at mission 3, not gated there.** The separator is a tier-1
 part and mission 3's brief introduces it. From mission 3 onward the debrief
 reports empty mass carried to orbit. The player chooses whether to use it for
-three missions and needs it by the fourth.
+three missions, and by the fourth it clearly pays.
 
 **The payload ramp is what rewards staging**, from `npm run report:ssto`. A single
 stage needs propellant of at least 4.16 times its dead mass on tier-1 parts,
