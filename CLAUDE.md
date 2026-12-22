@@ -51,8 +51,9 @@ catches it.
 - **Staging is not forced by physics, and cannot be.** A single stage with
   realistic tanks tops out near 6672 m/s, far above what orbit needs here.
   Forcing it would need tanks weighing 42% of their propellant, which teaches
-  the wrong intuition. It is forced by payload mass against what one stack can
-  hold, and by the Moon mission at 7400 m/s. A player who fits a single stage
+  the wrong intuition. There is no stack or launch mass limit. Staging is
+  rewarded by payload mass and budget, and becomes hard to avoid at the Moon
+  mission at 7400 m/s. A player who fits a single stage
   inside the constraints has done real engineering: never treat that as a wrong
   answer.
 - **Engine figures stay honest.** The aerospike gets 282 s at sea level,

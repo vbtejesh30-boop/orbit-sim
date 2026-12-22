@@ -85,11 +85,9 @@ ion), landing legs, heat shield, parachute, fins.
 **Stats panel:** mass, speed budget, liftoff power, cost. All as bars, with
 exact figures one tap away.
 
-**Hard requirement on the parts catalogue.** Tier 1 and 2 tank sizes must give a
-practical single-stack limit near 20 t of propellant. Too generous and a single
-stage never runs out; too tight and the early missions fail. This is a number the
-data pass has to hit, and it belongs in the test suite as a check that each
-mission's reference build fits its cap.
+**No stack or launch mass limit.** Tank sizes do not have to cap a single stack. The
+test suite checks only that each mission's reference build fits its budget. See
+"Size and staging decisions" in section 15.
 
 ---
 
@@ -282,9 +280,9 @@ part and mission 3's brief introduces it. From mission 3 onward the debrief
 reports empty mass carried to orbit. The player chooses whether to use it for
 three missions and needs it by the fourth.
 
-**The payload ramp is what forces staging**, from `npm run report:ssto`. A single
+**The payload ramp is what rewards staging**, from `npm run report:ssto`. A single
 stage needs propellant of at least 4.16 times its dead mass on tier-1 parts,
-falling to 2.20 on tier 3.
+falling to 2.20 on tier 3. Propellant one stage needs:
 
 | Payload | Tier 1-2 | Tier 2 | Tier 3+ |
 |---|---|---|---|
@@ -294,16 +292,18 @@ falling to 2.20 on tier 3.
 | 2 t | 12.7 t | 9.4 t | 6.5 t |
 | 5 t | 26.2 t | 19.5 t | 13.4 t |
 
-Against a 20 t stack limit, a single stage works to 3.6 t of payload on early
-parts, 5.1 t on improved, 7.8 t on the best. So mission 6 at 5 t needs 26.2 t
-and is past the limit, while tier 3 later lifts the ceiling to 7.8 t and single
-stage becomes possible again. That is the reward landing in the right place.
+Nothing forbids the larger stack: it is heavier and dearer, not impossible. A
+single stage that manages mission 6 is an earned answer.
 
 **Mission 8 is the aerospike mission**, from `npm run report:aerospike`. Reach
 orbit with 5250 kg on one stage with tier-1 tanks and every engine available.
 Max payload by engine: sea-level bell 4325 kg, vacuum bell 4425 kg, mid-altitude
 bell 4775 kg, aerospike 5725 kg. Restricting it to tier-1 tanks is the whole
 mechanism: tier-3 tanks push a bell to 7.8 t and the mission teaches nothing.
+
+**These figures assume exactly 20 t of propellant.** With no size limit a bell can
+simply carry more: at 23 t the mid-altitude bell lifts 5700 kg and beats the
+mission. See the open question in section 15 before building mission 8.
 
 **Deferred to the first update:** rendezvous (needs a target object, phasing and
 the hardest planning UI in the game, and carries none of the engine or staging
@@ -590,15 +590,14 @@ and needs a centre input. The map focus slides from the planet's centre to the
 rocket and must slide from whichever body is being orbited. Re-run the
 findability check on a Moon transfer.
 
-### Open decisions
+### Size and staging decisions
 
-**What limits rocket size.** Settled: one generous build space, wide and the
-same in every mission. Not settled: what caps the rocket inside it, because a
-wide space lets players put stacks side by side, so the "20 t in one stack"
-limit in sections 3 and 6 no longer caps anything.
+**What limits rocket size: nothing.** One generous build space, wide and the same
+in every mission, and no launch mass limit. A player may put stacks side by side,
+and the old "20 t in one stack" limit is gone: do not
+build it or test for it. Budget still caps each mission (section 8).
 
-- **A.** No other cap. Staging is rewarded before the Moon, and forced there.
-- **B (recommended).** One launch pad mass limit, about 35 t, in every mission.
+So staging is **rewarded** before the Moon and only becomes hard to avoid there:
 
 | Best possible design, liftoff mass | One stage | Two stages |
 |---|---|---|
@@ -606,9 +605,21 @@ limit in sections 3 and 6 no longer caps anything.
 | Mission 6, 5 t, tier 2 parts | 27.7 t | 24.7 t |
 | Moon, 1 t, tier 3 parts | 43.4 t | 23.2 t |
 
-**Mission 6 does not force staging with tier 2 parts**, whichever option wins:
-one stage is only 12% heavier. The 26.2 t in section 6 is a tier 1 figure.
-Either restrict the mission to tier 1 tanks or accept a single stage as earned.
+**Mission 6 accepts a single stage** as an earned solution, with no tier
+restriction. The debrief carries the lesson: how much empty tank went to orbit
+and what it cost in speed.
+
+**Open: what keeps mission 8 aerospike-only.** Max payload on one stage, tier 1:
+
+| Propellant | Best bell | Aerospike |
+|---|---|---|
+| 20 t | 4775 kg | 5725 kg |
+| 23 t | 5700 kg | 6775 kg |
+| 26 t | 6625 kg | 7850 kg |
+
+The aerospike always wins at equal propellant, so the mission needs the propellant
+fixed. Proposed: its brief supplies 20 t of propellant, as that mission's
+challenge and not a building limit. Not decided. Does not affect slice 1.
 
 **Tank sizes.** Tank propellant should come from volume times density (kg/m3:
 kerolox 1024, methalox 833, hydrolox 361, hypergolic 1173, solid 1750). That is

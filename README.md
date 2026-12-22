@@ -107,9 +107,8 @@ rather than code, so changing it is a data edit.
 - **Staging cannot be forced by physics at a playable scale.** A single stage
   with realistic tanks tops out near 6672 m/s, far above what orbit here needs.
   Forcing it would require tanks weighing 42% of their propellant, which would
-  teach the wrong intuition. It is forced instead by payload mass against the
-  propellant one stack can hold: single stage works to 3.6 t of payload on early
-  parts and 7.8 t on the best ones.
+  teach the wrong intuition. There is no size limit either, so staging is rewarded
+  by weight and budget, and becomes hard to avoid at the Moon mission.
 - **Cost alone does not punish a single stage either.** With good parts a single
   stage is the cheaper design at this scale. Staging becomes clearly correct at
   the Moon mission, where 7400 m/s makes one stage impossible on early parts and
