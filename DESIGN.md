@@ -360,6 +360,32 @@ big kerolox engine and a linear bar would look empty. Colour identifies the
 stat, fill level carries the value, and an icon and label are always present, so
 it does not fail for colour-blind players. Tap for exact numbers.
 
+**Ground engines and space engines must look and read differently.** A space
+engine's bell is much bigger, so the gas expands more before it leaves. That
+makes it better high up and worse near the ground:
+
+| Preset rocket's engines | Sea level | Space |
+|---|---|---|
+| Ground engine: efficiency, thrust | 282 s, 105 kN | 311 s, 116 kN |
+| Space engine: efficiency, thrust | 200 s, 11 kN | 348 s, 20 kN |
+
+The space engine becomes the better one at about 5.8 km. On the preset upper
+stage it is worth about 225 m/s over the ground engine (2113 against 1889) at
+equal dry mass; the bigger bell should cost some mass in the parts data. The
+player sees this in four places:
+
+1. **Parts list:** a "best at" strip on every engine, green over the altitudes
+   where it does well. The aerospike's is green nearly end to end.
+2. **Builder:** a dismissible hint when a ground engine is on an upper stage
+   ("A space engine would give this stage 225 m/s more speed"), and a warning
+   when a space engine is on the bottom stage ("weak near the ground"). Never
+   blocked. The figure comes from `compile()`.
+3. **Flight:** the plume, see section 10.
+4. **Debrief:** what the wrong choice cost in speed.
+
+Compare engines on one shared efficiency scale. A bar showing each engine
+against its own maximum reads 100% for both in space and hides the difference.
+
 **The altitude slider is the best teaching object in the game.** Drag it and the
 efficiency bar animates from sea level to vacuum. The aerospike stays nearly
 full across the whole range while each bell peaks at one end and sags at the
@@ -368,7 +394,60 @@ starts.
 
 ---
 
-## 10. Plain-language vocabulary
+## 10. Visual effects
+
+Open `tools/effects-prototype.html` to see every approved effect. It is a
+reference for the look, separate from the game, and its sizes and curves are
+shaped by hand. Do not copy its physics.
+
+**Rules.**
+
+- **Effects read, never calculate.** Air pressure, heat, throttle, fuel flow and
+  engine count come from the simulation. Same rule as `compile()`: a plume must
+  not be able to disagree with the physics.
+- **Size every plume from that engine's real nozzle width** in the parts data.
+  The flame leaves at exactly that width, with no gap and nothing beside the
+  bell. The one deliberate gap is a space engine near the ground, below.
+- **Canvas 2D, no engine or library.** Decided after the prototype showed it is
+  enough. True bloom, if wanted, is one later post-process pass. Phaser is the
+  fallback if Canvas ever falls short, since it keeps the physics as it is.
+- **Particle counts adapt to the device**, and the reduced-motion setting turns
+  off shake and flashes.
+
+**Approved.**
+
+| Effect | Look |
+|---|---|
+| Ground engine plume | Layered flame that starts at the nozzle edge. Shock diamonds near sea level stretch and fade by about 10 km. Widens a lot as air thins. |
+| Space engine plume | Bigger bell. One shape that morphs from a tight beam to a see-through umbrella opening downwards, no separate middle beam, at 40% of a ground engine's spread. Near the ground the air squeezes the flame off the bell wall: it wobbles, flickers and leaves a gap at the rim. |
+| Aerospike plume | Starts at the top of the spike and hugs it. Stays close to a column at every altitude. |
+| Colour by fuel | Kerolox orange and sooty. Hydrolox nearly invisible. Methalox blue. Hypergolic faint, with a rust-red cloud on ignition. Solid bright, sparks, thick white smoke, cannot be shut down. |
+| Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. |
+| Ion | Faint blue ring narrowing to a thin beam. Works only in near-vacuum. |
+| Flameout | Sputters, collapses, vents a little vapour. |
+| Explosion in air | Rising fireball, lingering smoke, pressure ring, debris slowed by drag. |
+| Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
+| Reentry | Starts faint high up, builds, then fades. Forms on the face meeting the air (the base), wraps the sides and trails above. |
+| Stage separation | Spark ring; the dropped stage tumbles away. |
+
+Fuel colours are recognisable families, not exact: real plume colour depends on
+the exact exhaust mix.
+
+**Still to design, with the slice that needs it.**
+
+- Slice 2 or 3: steering thruster puffs.
+- Slice 4: several engines on one stage, with plumes merging high up.
+- Slice 5: shield facing the wrong way (parts glow, then break off), parachute.
+- Moon missions: landing dust that flies in straight lines and drops at once.
+- Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
+  sound, clouds passing, fairings and side boosters, touchdown, sun glint and
+  night side, sound that thins out with the air.
+
+Effects still come after the builder. This section fixes the look, not the order.
+
+---
+
+## 11. Plain-language vocabulary
 
 Show the plain label. After the player has done the thing, reveal the real term
 in a "Learn more" line.
@@ -388,7 +467,7 @@ in a "Learn more" line.
 
 ---
 
-## 11. Two information layers
+## 12. Two information layers
 
 **Layer 1, default:** bars, plain labels, airflow arrows, predicted orbit lines.
 Nothing numeric is required to play.
@@ -410,7 +489,7 @@ from the pause menu.
 
 ---
 
-## 12. Debrief
+## 13. Debrief
 
 Feedback after the fact, never restriction during. Every flight ends with what
 happened, the number that mattered, and one line on why.
@@ -431,14 +510,14 @@ diagnosis rather than being prevented from making the mistake.
 
 ---
 
-## 13. Out of scope for v1
+## 14. Out of scope for v1
 
 Other planets. Free placement in the builder. Structural failure. Per-part
 heating. Crews. Accounts. Ads. Multiplayer. Teacher tools. Rendezvous. Tier 5.
 
 ---
 
-## 14. Build order
+## 15. Build order
 
 Vertical slices, each playable end to end. This round of work proved why: the
 invisible planet, the inverted steering and the flat rocket were all invisible
@@ -465,7 +544,38 @@ Better planned than discovered at 3000 lines.
 
 ---
 
-## 15. Distribution
+**For the Moon missions.** `discPolygon()` assumes a disc centred on the planet
+and needs a centre input. The map focus slides from the planet's centre to the
+rocket and must slide from whichever body is being orbited. Re-run the
+findability check on a Moon transfer.
+
+### Open decisions
+
+**What limits rocket size.** Settled: one generous build space, wide and the
+same in every mission. Not settled: what caps the rocket inside it, because a
+wide space lets players put stacks side by side, so the "20 t in one stack"
+limit in sections 3 and 6 no longer caps anything.
+
+- **A.** No other cap. Staging is rewarded before the Moon, and forced there.
+- **B (recommended).** One launch pad mass limit, about 35 t, in every mission.
+
+| Best possible design, liftoff mass | One stage | Two stages |
+|---|---|---|
+| Mission 6, 5 t, tier 1 parts | 36.2 t | 29.0 t |
+| Mission 6, 5 t, tier 2 parts | 27.7 t | 24.7 t |
+| Moon, 1 t, tier 3 parts | 43.4 t | 23.2 t |
+
+**Mission 6 does not force staging with tier 2 parts**, whichever option wins:
+one stage is only 12% heavier. The 26.2 t in section 6 is a tier 1 figure.
+Either restrict the mission to tier 1 tanks or accept a single stage as earned.
+
+**Tank sizes.** Tank propellant should come from volume times density (kg/m3:
+kerolox 1024, methalox 833, hydrolox 361, hypergolic 1173, solid 1750). That is
+what makes hydrolox bulky, and so a real trade-off.
+
+---
+
+## 16. Distribution
 
 **Web first.** GitHub Pages serves `docs/`. That link is what goes to teachers
 and what gets uploaded to itch.io. A PWA manifest and service worker give

@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Sim: effects prototype</title>
+<!--
+  Reference for the approved look of every effect so far. Open it in a browser.
+  It is NOT part of the game and nothing imports it. See DESIGN.md section 10.
+
+  Pressure, heat and sizes here are stand-ins shaped by hand. In the game they
+  must be read from the simulation and the parts data, never computed again.
+  The flame is drawn over the ground on purpose, so sea-level plumes can be seen.
+-->
+<style>
+  body { margin: 0; padding: 16px; background: #0d1017; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+  main { max-width: 960px; margin: auto; }
+  canvas { width: 100%; aspect-ratio: 16/9; display: block; border-radius: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button, select { min-height: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1b212d; border: 1px solid #3a4356; border-radius: 8px; }
+  button[aria-pressed=true] { background: #2d4a7a; }
+  input[type=range] { flex: 1; min-width: 160px; min-height: 44px; }
+  small { color: #a3acbd; }
+  #msg { color: #ffc46b; min-height: 1.4em; }
+</style>
+<main>
+  <canvas id="view" role="img" aria-label="Rocket effects prototype"></canvas>
+  <div class="row">
+    <label for="booster">Booster</label>
+    <select id="booster"></select>
+    <label for="upper">Upper stage</label>
+    <select id="upper"></select>
+  </div>
+  <div class="row">
+    <button id="engine" aria-pressed="false">Engine</button>
+    <button id="stage">Stage</button>
+    <button id="flameout">Flameout</button>
+    <button id="reentry" aria-pressed="false">Reentry</button>
+    <button id="explode">Explode</button>
+    <button id="rebuild">Rebuild</button>
+  </div>
+  <div class="row">
+    <label for="alt">Altitude</label>
+    <input type="range" id="alt" min="0" max="70" step="1" value="0">
+    <output id="altOut" for="alt">0 km</output>
+  </div>
+  <p id="msg" aria-live="polite"></p>
+  <small>Keys: Space engine, S stage, O flameout, E reentry, X explode, R rebuild. <span id="stat"></span></small>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('view');
+const c = canvas.getContext('2d');
+let W = 0, H = 0;
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const spreadRnd = (w) => (Math.random() - 0.5) * w;
+const rgba = ([r, g, b], a) => `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${clamp(a, 0, 1)})`;
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+
+// ---------------------------------------------------------------- engine looks
+// core / body / outer are [r, g, b, opacity] from nozzle to tail.
+
+const BOOSTERS = {
+  kerolox:    { name: 'Kerolox', core: [255,248,225,.6], body: [[255,212,130,.62],[255,170,70,.45],[240,110,40,.2]], outer: [[255,120,40,.22],[220,75,25,.14]], disk: .9, diskSprite: 'disk', eddy: .13, eddySprite: 'ember', smoke: 'sooty', smokeRate: 1 },
+  hydrolox:   { name: 'Hydrolox', core: [228,236,255,.32], body: [[255,205,195,.13],[240,175,175,.08],[220,150,160,.03]], outer: [[255,170,150,.05],[230,140,140,.03]], disk: 1, diskSprite: 'diskBlue', eddy: .025, eddySprite: 'veil', smoke: 'vapour', smokeRate: .5 },
+  methalox:   { name: 'Methalox', core: [225,232,255,.55], body: [[150,172,255,.42],[120,142,250,.28],[110,120,230,.1]], outer: [[255,185,120,.13],[255,150,100,.07]], disk: .85, diskSprite: 'diskBlue', eddy: .06, eddySprite: 'blue', smoke: 'vapour', smokeRate: .6 },
+  hypergolic: { name: 'Hypergolic', core: [255,228,205,.3], body: [[255,178,135,.14],[240,150,110,.09],[220,120,90,.03]], outer: [[230,120,80,.06],[200,100,70,.03]], disk: .5, diskSprite: 'disk', eddy: .03, eddySprite: 'ember', rustCloud: true },
+  solid:      { name: 'Solid', core: [255,255,248,.85], body: [[255,246,218,.85],[255,226,172,.6],[250,182,112,.25]], outer: [[255,206,142,.35],[240,160,90,.18]], disk: .25, diskSprite: 'disk', eddy: .2, eddySprite: 'hot', smoke: 'smoke', smokeRate: 2.6, sparks: true, noShutdown: true },
+  aerospike:  { name: 'Aerospike', core: [255,248,225,.6], body: [[255,212,130,.6],[255,170,70,.42],[240,110,40,.18]], outer: [[255,120,40,.18],[220,75,25,.1]], disk: .3, diskSprite: 'disk', eddy: .11, eddySprite: 'ember', smoke: 'sooty', smokeRate: .9, spike: true },
+};
+
+// Space engines: bigger bell, tighter plume, unstable near the ground.
+// vacuum / sea are the plume's opacity in space and at sea level.
+const UPPERS = {
+  kerolox:  { name: 'Kerolox (space)', top: [255,218,155], mid: [240,145,65], edge: [255,190,120], vacuum: .24, sea: .72, puff: 'ember', puffA: .05 },
+  hydrolox: { name: 'Hydrolox (space)', top: [238,230,255], mid: [212,195,240], edge: [232,222,255], vacuum: .07, sea: .26, puff: 'veil', puffA: .015 },
+  methalox: { name: 'Methalox (space)', top: [205,212,255], mid: [150,160,250], edge: [212,195,255], vacuum: .17, sea: .55, puff: 'veil', puffA: .035 },
+  nuclear:  { name: 'Nuclear', top: [255,255,255], mid: [230,238,255], edge: [240,246,255], vacuum: .5, sea: .8, puff: 'white', puffA: .05, hotBell: true },
+  ion:      { name: 'Ion', ion: true },
+};
+
+const SPACE_SPREAD = 0.4;       // approved: 40% of a ground engine's plume spread
+const GROUND_EXIT = 0.5;        // nozzle exit half-width, in body widths
+const SPACE_EXIT = 0.68;
+const GROUND_BELL = 0.7;        // bell length, in body widths
+const SPACE_BELL = 1.5;
+const SEPARATION_PRESSURE = 0.22; // above this a space engine's flow leaves the bell wall
+const ION_MAX_PRESSURE = 0.02;
+
+// ------------------------------------------------------------------- particles
+
+function sprite(stops) {
+  const s = document.createElement('canvas');
+  s.width = s.height = 64;
+  const g = s.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  for (const [o, col, a] of stops) grad.addColorStop(o, `rgba(${col},${a})`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return s;
+}
+const SPRITES = {
+  hot:      sprite([[0,'255,255,240',1],[.25,'255,220,120',.9],[.6,'255,120,30',.35],[1,'255,60,0',0]]),
+  blue:     sprite([[0,'225,240,255',1],[.4,'130,175,255',.55],[1,'60,90,255',0]]),
+  veil:     sprite([[0,'190,215,255',.9],[.5,'150,185,240',.35],[1,'120,150,230',0]]),
+  white:    sprite([[0,'255,255,255',1],[.5,'235,242,255',.4],[1,'220,230,255',0]]),
+  disk:     sprite([[0,'255,252,235',1],[.35,'255,235,170',.75],[.7,'255,170,80',.25],[1,'255,120,40',0]]),
+  diskBlue: sprite([[0,'252,248,255',1],[.35,'225,205,255',.75],[.7,'180,160,255',.25],[1,'150,130,255',0]]),
+  plasma:   sprite([[0,'255,240,255',1],[.3,'255,140,200',.8],[.7,'255,90,40',.3],[1,'255,60,0',0]]),
+  ember:    sprite([[0,'255,200,140',.9],[.4,'255,90,30',.5],[1,'200,30,0',0]]),
+  smoke:    sprite([[0,'215,215,220',.6],[.5,'175,175,185',.32],[1,'150,150,160',0]]),
+  dark:     sprite([[0,'70,62,58',.7],[.5,'60,55,52',.4],[1,'50,48,46',0]]),
+  vapour:   sprite([[0,'235,245,255',.7],[.5,'200,220,240',.3],[1,'180,200,230',0]]),
+  rust:     sprite([[0,'200,95,40',.65],[.5,'175,80,40',.35],[1,'150,70,40',0]]),
+};
+
+const MAX_PARTICLES = 4500;
+let particles = [];
+/** glow: added to the light behind it (fire). Otherwise it covers it (smoke). */
+function emit(p) {
+  if (particles.length < MAX_PARTICLES) particles.push({ age: 0, a: 1, drag: 0, lift: 0, grow: 0, glow: false, ...p });
+}
+
+// ----------------------------------------------------------------------- state
+
+const S = {
+  booster: 'kerolox', upper: 'kerolox', stage: 2, engine: false, flame: 0, sputter: 1, sputterTo: 1,
+  fuel: 1, alt: 0, reentry: false, heat: 0, bellHeat: 0, dead: false, shake: 0, t: 0, debris: [], rings: [],
+};
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stars = Array.from({ length: 140 }, () => ({ x: rnd(), y: rnd(), z: rnd(0.3, 1) }));
+
+const pressure = () => Math.exp(-S.alt / 5);
+const onUpper = () => S.stage === 1;
+const look = () => (onUpper() ? UPPERS[S.upper] : BOOSTERS[S.booster]);
+const power = () => S.flame * S.sputter;
+const separation = () => smooth((pressure() - SEPARATION_PRESSURE) / 0.4);
+const inAir = () => pressure() > 0.05;
+
+/** Hand-shaped. The game reads heat from speed and air density instead. */
+function heatAt(alt) {
+  const x = clamp((60 - alt) / 60, 0, 1);
+  return Math.sin(Math.PI * x ** 1.3) ** 2;
+}
+
+function geometry() {
+  const w = Math.max(14, W * 0.028);
+  const len = onUpper() ? H * 0.2 : H * 0.36;
+  const x = W / 2, y = H * 0.4;
+  const base = y + len * 0.85;
+  const L = look();
+  const bell = L.ion ? 0.3 : onUpper() ? SPACE_BELL : GROUND_BELL;
+  const exit = w * (onUpper() ? SPACE_EXIT : GROUND_EXIT);
+  // An aerospike's flame starts at the top of the spike, not below its tip.
+  const flameY = L.spike ? base : base + w * bell;
+  return { w, len, x, y, base, exit, bottom: base + w * bell, flameY };
+}
+
+// ---------------------------------------------------------------------- plumes
+
+function shapePath(x, y, L, f, tip, sway = () => 0) {
+  const N = 40;
+  c.beginPath();
+  for (let i = 0; i <= N; i++) { const t = i / N; c.lineTo(x + sway(t) + f(t, 1), y + L * t); }
+  c.quadraticCurveTo(x + sway(1), y + L + tip, x + sway(1) - f(1, -1), y + L);
+  for (let i = N; i >= 0; i--) { const t = i / N; c.lineTo(x + sway(t) - f(t, -1), y + L * t); }
+  c.closePath();
+}
+function fade(y0, y1, stops) {
+  const g = c.createLinearGradient(0, y0, 0, y1);
+  for (const [o, col, a] of stops) g.addColorStop(o, rgba(col, a));
+  return g;
+}
+
+function boosterPlume(g) {
+  const F = BOOSTERS[S.booster], p = pressure(), s = 1 - p, T = S.t, spike = g.w * GROUND_BELL;
+  const L = g.len * (F.spike ? 1.05 + 0.45 * s : 1.05 + 0.95 * s) * (0.35 + 0.65 * S.flame) * (0.75 + 0.25 * S.sputter);
+  const gap = g.w * 1.5 * Math.sqrt(1 / Math.max(p, 0.02)); // shock diamonds stretch as air thins
+  const diamonds = clamp((p - 0.08) / 0.6, 0, 1) * (F.spike ? 0.3 : 1);
+  const pinch = F.spike ? 0 : 0.3 * diamonds;
+  const flare = F.spike ? g.w * (0.1 + 1.3 * s ** 1.3) : g.w * (0.15 + 6 * s ** 1.3);
+  const curve = F.spike ? 1 : 1 - 0.5 * s;
+  const f = (t, side) => {
+    if (t < 0.02) return g.exit; // always leaves at exactly the nozzle's width
+    const x = t * L;
+    const hug = F.spike ? 0.46 * (1 - 0.6 * s) * smooth(x / (spike * 1.35)) : 0;
+    const width = g.exit * (1 - hug) + flare * t ** curve;
+    const squeeze = 1 - pinch * (0.5 - 0.5 * Math.cos((2 * Math.PI * x) / gap)) * Math.exp(-x / (gap * 4));
+    const rough = 0.015 * Math.min(1, t * 12) + (F.spike ? 0.07 : 0.11) * t;
+    const wobble = Math.sin(x * 0.08 - T * 38 + side * 1.7) + 0.6 * Math.sin(x * 0.21 - T * 61 + side * 0.9) + 0.35 * Math.sin(x * 0.5 - T * 97 + side * 2.3);
+    return Math.max(0.5, width * squeeze * (1 + rough * wobble));
+  };
+  const bright = (1 - 0.45 * s) * (1 + 0.04 * Math.sin(T * 53) + 0.03 * Math.sin(T * 29)) * power();
+  return { F, s, L, f, gap, diamonds, bright, spike, tip: L * (0.25 * p + 0.12 * s) };
+}
+
+function drawBoosterPlume(g) {
+  const { F, s, L, f, gap, diamonds, bright, spike, tip } = boosterPlume(g);
+  const x = g.x, y = g.flameY;
+  // Outer layer starts at the nozzle edge and only widens below it.
+  const outerL = L * 1.18;
+  const outer = (t, side) => { const u = (t * outerL) / L; return f(Math.min(1, u), side) * (1 + 0.75 * smooth(u / 0.3)); };
+  shapePath(x, y, outerL, outer, tip * 1.2);
+  c.fillStyle = fade(y, y + outerL + tip, [[0, F.outer[0], F.outer[0][3] * bright], [.5, F.outer[1], F.outer[1][3] * bright], [1, F.outer[1], 0]]);
+  c.fill();
+  shapePath(x, y, L, f, tip);
+  c.fillStyle = fade(y, y + L + tip, [[0, F.body[0], F.body[0][3] * bright], [.35, F.body[1], F.body[1][3] * bright], [.75, F.body[2], F.body[2][3] * bright], [1, F.body[2], 0]]);
+  c.fill();
+  const coreL = L * (0.32 + 0.25 * s);
+  shapePath(x, y, coreL, (t, side) => f((t * coreL) / L, side) * (F.spike ? 0.85 : 0.42), coreL * 0.2);
+  c.fillStyle = fade(y, y + coreL, [[0, F.core, F.core[3] * bright], [1, F.core, 0]]);
+  c.fill();
+  for (let n = 1; n <= 6 && diamonds > 0.01; n++) {
+    const d = gap * (n - 0.5) + (F.spike ? spike : 0);
+    if (d > L * 0.92) break;
+    const r = f(d / L, 1) * 1.05, a = clamp(diamonds * F.disk * 0.72 ** (n - 1) * bright, 0, 1);
+    c.globalAlpha = a;
+    c.drawImage(SPRITES[F.diskSprite], x - r, y + d - r * 0.32, r * 2, r * 0.64);
+    c.globalAlpha = a * 0.45;
+    c.drawImage(SPRITES[F.diskSprite], x - r * 0.6, y + d - r * 1.1, r * 1.2, r * 2.2);
+  }
+  c.globalAlpha = 1;
+}
+
+/** One shape that morphs from a tight beam at sea level to an umbrella in space. */
+function upperPlume(g) {
+  const p = pressure(), s = 1 - p, T = S.t, u = separation();
+  const L = g.len * (0.85 + 0.65 * s) * (0.35 + 0.65 * S.flame) * (0.75 + 0.25 * S.sputter);
+  // Near the ground the air squeezes the flame off the bell wall, so there is a
+  // deliberate gap at the rim. Everywhere else it fills the exit edge to edge.
+  const r0 = g.exit * (1 - 0.45 * u);
+  const flare = g.w * (0.12 + 5.6 * s ** 1.3 * SPACE_SPREAD);
+  const flicker = 1 + 0.03 * Math.sin(T * 37) + 0.02 * Math.sin(T * 23);
+  const f = (t, side = 1) => {
+    const rough = 0.18 * u * Math.min(1, t * 5) * (Math.sin(t * 22 - T * 38 + side * 1.7) + 0.6 * Math.sin(t * 57 - T * 61 + side));
+    return Math.max(0.5, (r0 * (1 - 0.45 * p * smooth(t / 0.4)) + flare * flicker * t ** (1 - 0.5 * s)) * (1 + rough));
+  };
+  const sway = (t) => u * g.w * (0.05 + 0.3 * t) * (Math.sin(T * 9) + 0.5 * Math.sin(T * 23 + t * 5));
+  return { p, s, u, L, f, sway, tip: L * (0.3 * p + 0.12 * s) };
+}
+
+function drawUpperPlume(g) {
+  const U = UPPERS[S.upper];
+  if (U.ion) return drawIonBeam(g);
+  const { p, s, u, L, f, sway, tip } = upperPlume(g);
+  const x = g.x, y = g.flameY;
+  const cough = 1 - u * 0.4 * (0.5 + 0.5 * Math.sin(S.t * 31) * Math.sin(S.t * 17));
+  const a = (U.vacuum + (U.sea - U.vacuum) * p ** 1.2) * power() * cough;
+  shapePath(x, y, L, f, tip, sway);
+  c.fillStyle = fade(y, y + L + tip, [[0, mix(U.top, [255, 255, 255], .35), Math.min(.9, a * 1.7)], [.12, U.top, a], [.55, U.mid, a * (.45 + .35 * p)], [1, U.mid, 0]]);
+  c.fill();
+  if (s < 0.05) return;
+  // Glowing edges, faded in below the rim so they never poke out beside the bell.
+  const ea = Math.min(0.4, U.vacuum * 1.2) * s * power();
+  c.strokeStyle = fade(y, y + L, [[0, U.edge, 0], [.12, U.edge, ea], [.7, U.edge, ea * .4], [1, U.edge, 0]]);
+  for (const [width, alpha] of [[0.55, 0.35], [0.22, 0.7]]) {
+    c.lineWidth = g.w * width;
+    c.globalAlpha = alpha;
+    for (const side of [1, -1]) {
+      c.beginPath();
+      for (let i = 0; i <= 28; i++) { const t = i / 28; c.lineTo(x + sway(t) + side * f(t, side), y + L * t); }
+      c.stroke();
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+const ionWorks = () => clamp(1 - pressure() / ION_MAX_PRESSURE, 0, 1);
+function drawIonBeam(g) {
+  const a = power() * ionWorks();
+  if (a < 0.01) return;
+  const r = g.w * 0.55, L = g.len * 1.5, y = g.flameY;
+  shapePath(g.x, y, L, (t) => r * (1 - 0.6 * smooth(t / 0.55)) + g.w * 0.22 * t, L * 0.15);
+  c.fillStyle = fade(y, y + L, [[0, [165, 200, 255], .55 * a], [.3, [115, 155, 255], .22 * a], [1, [90, 120, 255], 0]]);
+  c.fill();
+  c.globalAlpha = 0.75 * a;
+  c.drawImage(SPRITES.blue, g.x - r * 1.25, y - r * 0.3, r * 2.5, r * 0.6);
+  c.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------------- events
+
+let msgTime = 0;
+function say(text) { $('msg').textContent = text; msgTime = 4; }
+
+function ignite() {
+  const g = geometry(), L = look();
+  if (L.rustCloud) {
+    for (let i = 0; i < 70; i++) {
+      const a = rnd(Math.PI), v = rnd(40, 200);
+      emit({ x: g.x, y: g.flameY + g.w, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.6, life: rnd(2.5, 4), size: g.w * 1.3, grow: 4, sprite: 'rust', drag: 1.1, a: inAir() ? 1 : 0.5 });
+    }
+  }
+  if (L.ion && ionWorks() < 0.5) say('Ion engines only work in near-vacuum: climb higher');
+  else if (onUpper() && separation() > 0.05) say('This engine is built for space and is weak near the ground');
+}
+
+function toggleEngine() {
+  if (S.dead) rebuild();
+  if (S.engine && look().noShutdown) return say('A solid motor cannot be shut down once lit');
+  S.engine = !S.engine;
+  if (S.engine) {
+    S.reentry = false;
+    if (S.fuel <= 0) S.fuel = 1;
+    ignite();
+  }
+  sync();
+}
+
+function dropStage() {
+  if (onUpper() || S.dead) return;
+  const g = geometry(), air = inAir();
+  S.debris.push({ stage: true, spike: !!look().spike, x: g.x, y: g.y + g.len * 0.65, vx: spreadRnd(20), vy: 30, r: 0, spin: spreadRnd(0.8), len: H * 0.16, w: g.w, fall: air ? 60 : 6, drag: pressure() * 0.8 });
+  for (let i = 0; i < 60; i++) {
+    const a = rnd(Math.PI * 2), v = rnd(60, 260);
+    emit({ x: g.x, y: g.y + g.len * 0.55, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rnd(0.3, 0.7), size: rnd(4, 9), grow: 0.5, sprite: 'hot', glow: true, drag: 3 * pressure() + 0.2 });
+  }
+  S.stage = 1; S.fuel = 1; S.flame = 0; S.bellHeat = 0;
+  if (S.engine) ignite();
+}
+
+/** Air: rising fireball, lingering smoke, pressure ring, debris slowed by drag.
+ *  Vacuum: brief flash, evenly expanding vapour sphere, debris in straight lines. */
+function explode() {
+  if (S.dead) return;
+  const g = geometry(), x = g.x, y = g.y + g.len * 0.35, air = inAir();
+  S.dead = true; S.engine = S.reentry = false;
+  S.shake = air ? 3 : 1;
+  const burst = (n, speed, make) => { for (let i = 0; i < n; i++) { const a = rnd(Math.PI * 2), v = speed(); emit({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, ...make(i) }); } };
+  if (air) {
+    burst(420, () => Math.sqrt(rnd()) * 420, (i) => ({ life: rnd(0.6, 1.6), size: rnd(8, 26), grow: 2, sprite: i % 6 ? 'hot' : 'ember', glow: true, drag: 2.6, lift: 70 }));
+    burst(120, () => rnd(140), (i) => ({ life: rnd(3, 5.5), size: g.w * 1.6, grow: 5, sprite: i % 2 ? 'dark' : 'smoke', drag: 1.2, lift: 35 }));
+    S.rings.push({ x, y, t: 0 });
+  } else {
+    burst(40, () => rnd(50), () => ({ life: rnd(0.12, 0.22), size: rnd(30, 70), grow: 1.5, sprite: 'blue', glow: true }));
+    burst(90, () => rnd(150, 400), () => ({ life: rnd(0.3, 0.6), size: rnd(4, 10), grow: 0.3, sprite: 'hot', glow: true }));
+    burst(380, () => rnd(230, 350), () => ({ life: rnd(1.4, 2.2), size: rnd(6, 14), grow: 1.2, sprite: 'vapour' }));
+  }
+  for (let i = 0; i < 14; i++) {
+    const a = rnd(Math.PI * 2), v = rnd(80, 340);
+    S.debris.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, r: 0, spin: spreadRnd(air ? 12 : 6), size: rnd(3, 10), smokes: air, fall: air ? 90 : 0, drag: air ? 1.2 : 0 });
+  }
+  sync();
+}
+
+function toggleReentry() {
+  if (S.dead) rebuild();
+  S.reentry = !S.reentry;
+  if (S.reentry) { S.engine = false; if (S.alt < 40) setAlt(70); }
+  sync();
+}
+
+function flameout() {
+  if (S.dead) return;
+  if (!S.engine) toggleEngine();
+  S.fuel = Math.min(S.fuel, 0.07);
+}
+
+function rebuild() {
+  Object.assign(S, { stage: 2, engine: false, flame: 0, fuel: 1, reentry: false, heat: 0, bellHeat: 0, dead: false, shake: 0, debris: [], rings: [] });
+  particles = [];
+  sync();
+}
+
+// ------------------------------------------------------------------ simulation
+
+function step(dt) {
+  S.t += dt;
+  if (msgTime > 0 && (msgTime -= dt) <= 0) $('msg').textContent = '';
+  const p = pressure(), g = geometry(), L = look();
+
+  if (S.engine) {
+    S.fuel = Math.max(0, S.fuel - dt / (L.ion ? 400 : 40));
+    S.flame = Math.min(1, S.flame + dt / 0.15);
+    if (S.fuel < 0.06) { if (rnd() < 0.18) S.sputterTo = rnd() < 0.4 ? 0.1 : 0.65; } else S.sputterTo = 1;
+    S.sputter += (S.sputterTo - S.sputter) * Math.min(1, dt * 30);
+    if (S.fuel <= 0) {
+      S.engine = false;
+      say('Out of propellant: engine flamed out');
+      for (let i = 0; i < 30; i++) emit({ x: g.x + spreadRnd(g.w), y: g.bottom + g.w * 0.3, vx: spreadRnd(80), vy: rnd(40, 120), life: rnd(1.2, 2.2), size: g.w * 0.9, grow: 3, sprite: 'vapour', drag: inAir() ? 1.5 : 0.2, a: 0.7 });
+      sync();
+    }
+  } else S.flame = Math.max(0, S.flame - dt / 0.25);
+  S.bellHeat += ((L.hotBell && S.engine ? 1 : 0) - S.bellHeat) * Math.min(1, dt * (S.engine ? 0.8 : 0.4));
+
+  if (S.reentry) {
+    setAlt(Math.max(6, S.alt - (2 + 4 * Math.min(1, S.alt / 60)) * dt));
+    if (S.alt <= 6) { S.reentry = false; sync(); }
+  }
+  S.heat = S.reentry ? heatAt(S.alt) : S.heat * Math.exp(-3 * dt);
+
+  const drift = 0.05 * (0.15 + S.flame * (L.ion ? 0.05 : 1) + (S.reentry ? 2 : 0)) * (S.reentry ? -1 : 1);
+  for (const s of stars) s.y = (s.y + dt * drift * s.z + 1) % 1;
+
+  if (!S.dead && power() > 0.02) emitExhaust(g, L, p);
+  if (S.reentry && S.heat > 0.01) emitPlasma(g);
+
+  for (const q of particles) {
+    q.age += dt;
+    const k = Math.exp(-q.drag * dt);
+    q.vx *= k; q.vy = q.vy * k - q.lift * dt;
+    q.x += q.vx * dt; q.y += q.vy * dt;
+  }
+  particles = particles.filter((q) => q.age < q.life);
+  for (const d of S.debris) {
+    const k = Math.exp(-d.drag * dt);
+    d.vx *= k; d.vy = d.vy * k + d.fall * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.r += d.spin * dt;
+    if (d.smokes && rnd() < 0.6) emit({ x: d.x, y: d.y, vx: 0, vy: -10, life: 1.2, size: 6, grow: 4, sprite: 'dark', drag: 1 });
+  }
+  S.debris = S.debris.filter((d) => d.y < H + 200 && d.y > -300 && d.x > -200 && d.x < W + 200);
+  for (const r of S.rings) r.t += dt / 0.55;
+  S.rings = S.rings.filter((r) => r.t < 1);
+  S.shake *= Math.exp(-6 * dt);
+}
+
+function emitExhaust(g, L, p) {
+  const v = power();
+  if (onUpper()) {
+    if (L.ion) return;
+    const u = upperPlume(g);
+    for (let i = 0; i < 3; i++) {
+      const side = rnd(-0.8, 0.8), life = rnd(0.35, 0.65);
+      emit({ x: g.x + side * u.f(0.08), y: g.flameY + u.L * 0.08, vx: (side * u.f(1) * 0.9) / life, vy: (u.L * 0.9) / life, life, size: g.w * 0.6, grow: 3, sprite: L.puff, glow: true, a: L.puffA * v });
+    }
+    S.shake = Math.max(S.shake, 0.4 * u.u * v);
+    return;
+  }
+  const b = boosterPlume(g);
+  const from = L.spike ? Math.min(0.6, (b.spike * 1.1) / b.L) : 0.12; // nothing glows on the spike itself
+  for (let i = 0; i < 6; i++) {
+    const side = rnd() < 0.5 ? -1 : 1, t = from + rnd(0.25), life = rnd(0.22, 0.38), x0 = b.f(t, side) * rnd(0.4, 0.9);
+    emit({ x: g.x + side * x0, y: g.flameY + b.L * t, vx: (side * (b.f(1, side) * 1.3 - x0) * 0.7) / life, vy: (b.L * (1 - t) * 0.95) / life, life, size: g.w * rnd(0.5, 1), grow: 2.2, sprite: L.eddySprite, glow: true, a: L.eddy * b.bright });
+  }
+  if (L.sparks) for (let i = 0; i < 3; i++) {
+    const a = spreadRnd(0.5), sv = rnd(500, 800);
+    emit({ x: g.x + spreadRnd(g.w * 0.6), y: g.flameY, vx: Math.sin(a) * sv, vy: Math.cos(a) * sv, life: rnd(0.3, 0.7), size: rnd(3, 6), sprite: 'hot', glow: true, drag: 0.5, a: 0.9 * v });
+  }
+  const white = L.smoke === 'smoke';
+  if (L.smoke && p > (white ? 0.004 : 0.04) && rnd() < (p * 1.6 + 0.15) * L.smokeRate) {
+    for (let i = 0; i < Math.ceil(Math.max(p, 0.15) * 4 * L.smokeRate); i++) {
+      emit({ x: g.x + spreadRnd(g.w), y: g.flameY + b.L * 0.9, vx: spreadRnd(60), vy: rnd(200, 320), life: rnd(1.6, 3) + (white ? 1.4 : 0), size: g.w * (white ? 1.8 : 1.4), grow: 5, sprite: L.smoke === 'sooty' ? (rnd() < 0.35 ? 'dark' : 'smoke') : L.smoke, drag: p > 0.02 ? 1.2 : 0.3, a: (L.smoke === 'vapour' ? 0.6 : 1) * v });
+    }
+  }
+  const ground = groundY(g);
+  if (S.alt < 3 && ground < H + 40) for (let i = 0; i < 6 * (1 - S.alt / 3) * v; i++) {
+    emit({ x: g.x, y: Math.min(H - 6, ground), vx: (rnd() < 0.5 ? -1 : 1) * rnd(200, 460), vy: -rnd(50), life: rnd(1, 2), size: g.w * 1.6, grow: 4, sprite: 'smoke', drag: 1.4 });
+  }
+  S.shake = Math.max(S.shake, (L.noShutdown ? 0.9 : 0.6) * p * v * (S.alt < 3 ? 1 : 0.3));
+}
+
+/** Forms on the face meeting the air (the base), wraps the sides, trails above. */
+function emitPlasma(g) {
+  const I = S.heat, name = I > 0.45 ? 'plasma' : 'ember';
+  for (let i = 0; i < 22 * I; i++) {
+    const off = spreadRnd(g.w * 1.4);
+    emit({ x: g.x + off, y: g.bottom + rnd(4), vx: Math.sign(off) * rnd(60, 180) * I, vy: -rnd(380, 700), life: 0.22 + rnd(0.3) * (0.5 + I), size: g.w * (0.5 + 0.7 * I) * rnd(0.7, 1.3), grow: 1.4, sprite: name, glow: true, streak: true, drag: 0.6, a: 0.35 + 0.65 * I });
+  }
+  for (let i = 0; i < 8 * I; i++) {
+    const side = rnd() < 0.5 ? -1 : 1;
+    emit({ x: g.x + side * g.w * rnd(0.55, 0.85), y: rnd(g.y - g.len * 0.15, g.bottom), vx: side * 20, vy: -rnd(450, 700), life: rnd(0.15, 0.35), size: g.w * 0.45 * (0.6 + I), grow: 1, sprite: name, glow: true, streak: true, drag: 0.4, a: 0.25 + 0.5 * I });
+  }
+  S.shake = Math.max(S.shake, 0.8 * I);
+}
+
+// --------------------------------------------------------------------- drawing
+
+const groundY = (g) => g.bottom + S.alt * H * 0.25;
+
+function drawBell(w, top, halfTop, exit, length) {
+  c.beginPath();
+  c.moveTo(-halfTop, top);
+  c.quadraticCurveTo(-exit * 0.92, top + length * 0.35, -exit, top + length);
+  c.lineTo(exit, top + length);
+  c.quadraticCurveTo(exit * 0.92, top + length * 0.35, halfTop, top);
+  c.fill();
+}
+
+function drawRocket(g, { x, y, len, w, kind, joint, nose = true }) {
+  c.save();
+  c.translate(x, y);
+  c.fillStyle = '#d9dde6'; c.fillRect(-w / 2, -len * 0.15, w, len);
+  c.fillStyle = '#b8bfcc'; c.fillRect(-w / 2, -len * 0.15, w * 0.18, len);
+  if (nose) { c.fillStyle = '#e8ebf2'; c.beginPath(); c.moveTo(-w / 2, -len * 0.15); c.lineTo(0, -len * 0.15 - w * 1.6); c.lineTo(w / 2, -len * 0.15); c.fill(); }
+  const base = len * 0.85;
+  c.fillStyle = '#5b6170';
+  if (kind === 'spike') {
+    c.beginPath(); c.moveTo(-w * 0.36, base); c.lineTo(w * 0.36, base); c.lineTo(w * 0.16, base + w * GROUND_BELL); c.lineTo(-w * 0.16, base + w * GROUND_BELL); c.fill();
+    c.fillStyle = '#3e434d'; c.fillRect(-w / 2, base - w * 0.06, w, w * 0.08);
+  } else if (kind === 'ion') {
+    c.fillRect(-w * 0.55, base, w * 1.1, w * 0.3);
+    c.fillStyle = '#2c3038'; c.fillRect(-w / 2, base + w * 0.22, w, w * 0.08);
+  } else if (kind === 'space') {
+    drawBell(w, base, w * 0.2, w * SPACE_EXIT, w * SPACE_BELL);
+    if (S.bellHeat > 0.01) { c.fillStyle = fade(base, base + w * SPACE_BELL, [[0, [255, 90, 40], .75 * S.bellHeat], [1, [255, 170, 80], .35 * S.bellHeat]]); drawBell(w, base, w * 0.2, w * SPACE_EXIT, w * SPACE_BELL); }
+  } else drawBell(w, base, w * 0.3, w * GROUND_EXIT, w * GROUND_BELL);
+  if (joint) { c.fillStyle = '#3a3f4a'; c.fillRect(-w / 2, len * 0.42, w, 2); }
+  c.restore();
+}
+
+function drawParticles(glow) {
+  for (const q of particles) {
+    if (q.glow !== glow) continue;
+    const t = q.age / q.life, s = q.size * (1 + q.grow * t);
+    const sx = q.streak ? 0.45 : 1, sy = q.streak ? 2.4 : 1;
+    c.globalAlpha = clamp((1 - t) * (glow ? 1 : 0.9) * q.a, 0, 1);
+    c.drawImage(SPRITES[q.sprite], q.x - (s * sx) / 2, q.y - (s * sy) / 2, s * sx, s * sy);
+  }
+  c.globalAlpha = 1;
+}
+
+function draw() {
+  const p = pressure(), g = geometry();
+  c.save();
+  if (!calm) c.translate(spreadRnd(S.shake * 4), spreadRnd(S.shake * 4));
+  c.fillStyle = rgba([5 + 40 * p, 7 + 90 * p, 13 + 150 * p], 1);
+  c.fillRect(-20, -20, W + 40, H + 40);
+  c.fillStyle = '#fff';
+  for (const s of stars) { c.globalAlpha = s.z * (1 - p * 0.9); c.fillRect(s.x * W, s.y * H, 1.3, 1.3); }
+  c.globalAlpha = 1;
+  const ground = groundY(g);
+  if (ground < H) { c.fillStyle = '#2f3b2a'; c.fillRect(-20, ground, W + 40, H - ground + 20); c.fillStyle = '#565d66'; c.fillRect(g.x - g.w * 2.5, ground - 4, g.w * 5, 6); }
+
+  drawParticles(false);
+  for (const r of S.rings) { c.strokeStyle = `rgba(230,235,245,${0.5 * (1 - r.t)})`; c.lineWidth = 3 * (1 - r.t) + 1; c.beginPath(); c.arc(r.x, r.y, 10 + r.t * W * 0.45, 0, 7); c.stroke(); }
+  for (const d of S.debris) {
+    c.save(); c.translate(d.x, d.y); c.rotate(d.r);
+    if (d.stage) drawRocket(g, { x: 0, y: 0, len: d.len, w: d.w, kind: d.spike ? 'spike' : 'ground', nose: false });
+    else { c.fillStyle = '#8a8f99'; c.fillRect(-d.size / 2, -d.size / 2, d.size, d.size * 0.6); }
+    c.restore();
+  }
+  if (!S.dead) {
+    c.globalCompositeOperation = 'lighter';
+    if (power() > 0.01) (onUpper() ? drawUpperPlume : drawBoosterPlume)(g);
+    c.globalCompositeOperation = 'source-over';
+    const L = look();
+    drawRocket(g, { x: g.x, y: g.y, len: g.len, w: g.w, kind: L.ion ? 'ion' : L.spike ? 'spike' : onUpper() ? 'space' : 'ground', joint: !onUpper() });
+  }
+  c.globalCompositeOperation = 'lighter';
+  drawParticles(true);
+  if (S.heat > 0.02 && !S.dead) {
+    c.globalAlpha = (0.25 + 0.6 * S.heat) * (0.9 + 0.1 * Math.sin(S.t * 30));
+    const r = g.w * (2.5 + 3.5 * S.heat);
+    c.drawImage(SPRITES[S.heat > 0.45 ? 'plasma' : 'ember'], g.x - r / 2, g.bottom - r / 2, r, r);
+    c.globalAlpha = 1;
+  }
+  c.restore();
+}
+
+// -------------------------------------------------------------- controls, loop
+
+function setAlt(km) { S.alt = km; $('alt').value = Math.round(km); $('altOut').textContent = `${Math.round(km)} km`; }
+function sync() { $('engine').setAttribute('aria-pressed', S.engine); $('reentry').setAttribute('aria-pressed', S.reentry); }
+for (const [id, set] of [['booster', BOOSTERS], ['upper', UPPERS]]) {
+  for (const [key, e] of Object.entries(set)) $(id).add(new Option(e.name, key));
+}
+$('booster').onchange = (e) => { rebuild(); S.booster = e.target.value; toggleEngine(); };
+$('upper').onchange = (e) => { if (S.dead) rebuild(); S.upper = e.target.value; dropStage(); S.fuel = 1; if (S.engine) ignite(); else toggleEngine(); };
+$('alt').oninput = (e) => setAlt(+e.target.value);
+
+// Every action has a button and a key, per DESIGN.md section 5.
+const ACTIONS = { engine: toggleEngine, stage: dropStage, flameout, reentry: toggleReentry, explode, rebuild };
+const KEYS = { ' ': 'engine', s: 'stage', o: 'flameout', e: 'reentry', x: 'explode', r: 'rebuild' };
+for (const id in ACTIONS) $(id).onclick = ACTIONS[id];
+addEventListener('keydown', (e) => {
+  const action = KEYS[e.key.toLowerCase()];
+  if (!action || e.repeat || e.metaKey || e.ctrlKey || /SELECT|BUTTON/.test(e.target.tagName)) return;
+  e.preventDefault();
+  ACTIONS[action]();
+});
+
+function syncSize() {
+  const r = canvas.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1);
+  if (!r.width) return;
+  W = r.width; H = r.height;
+  const w = Math.round(W * d), h = Math.round(H * d);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  c.setTransform(d, 0, 0, d, 0, 0);
+}
+let last = performance.now(), frames = 0, since = last;
+function loop(now) {
+  syncSize();
+  if (W) { step(clamp((now - last) / 1000, 0, 0.05)); draw(); }
+  last = now;
+  if (++frames && now - since > 500) {
+    $('stat').textContent = `${particles.length} particles, ${Math.round((frames * 1000) / (now - since))} fps`;
+    frames = 0; since = now;
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</html>
