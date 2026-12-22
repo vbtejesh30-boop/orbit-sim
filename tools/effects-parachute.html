@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Sim: parachute</title>
+<!--
+  Reference for the parachute effect. NOT part of the game. See DESIGN.md 10.
+  Stages and timing follow wind-tunnel footage of a disc-gap-band parachute.
+  Speeds are stand-ins: the game reads speed and air density from the simulation.
+-->
+<style>
+  body { margin: 0; padding: 12px; background: #0d1017; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; }
+  canvas { width: 100%; aspect-ratio: 1/1; max-height: 74vh; display: block; border-radius: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1b212d; border: 1px solid #3a4356; border-radius: 8px; }
+  button[aria-pressed=true] { background: #2d4a7a; }
+  .bar { position: relative; flex: 1; min-width: 140px; height: 12px; border-radius: 6px; background: #232a38; overflow: hidden; }
+  .bar div { height: 100%; width: 0; }
+  #speedText { min-width: 76px; }
+  #msg { min-height: 1.5em; margin: 12px 0 0; }
+  small { color: #a3acbd; }
+</style>
+<main>
+  <canvas id="view" role="img" aria-label="Capsule descending under a parachute"></canvas>
+  <div class="row"><span>Speed</span><div class="bar"><div id="speed"></div></div><span id="speedText"></span></div>
+  <p id="msg" aria-live="polite"></p>
+  <div class="row">
+    <button id="open">Open parachute</button>
+    <button id="slow" aria-pressed="false">Slow motion</button>
+    <button id="again">Restart</button>
+  </div>
+  <p><small>Keys: P open parachute, M slow motion, R restart.</small></p>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('view'), c = canvas.getContext('2d');
+let W = 0, H = 0;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const ramp = (t, a, b) => smooth((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const TAU = Math.PI * 2;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lattice = Float32Array.from({ length: 4096 }, () => Math.random());
+function noise(x, y = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(x - xi), v = smooth(y - yi);
+  const at = (a, b) => lattice[((a * 73) ^ (b * 179)) & 4095];
+  return lerp(lerp(at(xi, yi), at(xi + 1, yi), u), lerp(at(xi, yi + 1), at(xi + 1, yi + 1), u), v);
+}
+/** Noise around a ring: no seam where the angle wraps. */
+const ring = (a, k, t) => noise(20 + k * Math.cos(a) + t * .7, 40 + k * Math.sin(a) + t);
+
+// Seconds after the main chute leaves the capsule, read off the footage.
+const AT = { lines: .7, stripped: 1.1, crown: 1.9, bulb: 2.8, lopsided: 3.0, snap: 5.95, full: 6.65 };
+const TOO_FAST = 220;            // m/s: opening above this tears the chute
+const DROGUE_LINE = .24;         // drogue's distance, in screen heights, the whole time
+const DROGUE_TIME = 2.6;         // seconds of steadying before the main comes out
+const GORES = 28, SUB = 3, RINGS = 22, COLS = GORES * SUB;
+const VIEW = .24;                // camera looks up into the canopy by this angle, radians
+
+const S = {};
+function restart() {
+  Object.assign(S, { t: 0, v: 330, alt: 9000, state: 'falling', tDrogue: 0, tMain: 0, tooFast: false, torn: 0, tearGores: [], lean: 0, leanV: 0, swing: .12, swingV: 0, load: 0, jolt: 0, seed: rnd(100), over: false, bag: null, drogueGone: null, scroll: 0, bits: [] });
+}
+
+// ------------------------------------------------------------------ the canopy
+/** How open the cloth is at ring s (0 crown, 1 rim) and angle a, 0 to 1. */
+function openness(s, a, t) {
+  if (t < AT.stripped) return .0;
+  // A ball of air enters at the mouth and runs up to the crown.
+  const at = lerp(1, .12, ramp(t, AT.stripped, AT.crown)), ball = .2 * Math.exp(-(((s - at) / .2) ** 2)) * (1 - ramp(t, AT.crown, AT.bulb));
+  // The crown fills first and keeps growing.
+  const crown = .5 * ramp(t, AT.crown - .2, AT.bulb) + .3 * ramp(t, AT.lopsided, AT.snap) + .2 * ramp(t, AT.snap - .2, AT.full);
+  // The rim stays bunched. A few sections open early, which makes it lopsided.
+  const lobe = smooth((ring(a, 1.1, S.seed) - .42) * 4.5);
+  const late = AT.snap + .38 * ring(a, 1.6, S.seed + 9);
+  const rim = .07 + .05 * ramp(t, AT.stripped, AT.bulb) + (.08 + .52 * lobe) * ramp(t, AT.lopsided + .2, AT.snap) ;
+  const mouth = lerp(rim, 1, ramp(t, late, late + .34));
+  return clamp(lerp(crown, mouth, smooth((s - .22) / .7)) + ball, 0, 1.1);
+}
+
+/** Radius at arc length s when the cloth is open by o: a round cap, then straight
+ *  down. Part open, it is a smaller round cap on a longer tube. */
+function capRadius(s, o) { const k = Math.max(o, .04); return k * (s < .8 ? Math.sin(Math.min((s / .8) * 1.4 / k, Math.PI / 2)) : lerp(.985, 1, (s - .8) / .2)); }
+
+/** Build the cloth in 3D. The fabric cannot stretch: each step along it has a
+ *  fixed length, so whatever is not used going outwards has to go upwards. */
+function canopy(t, R, opts = {}) {
+  const pts = [], cloth = 1.75 * R, ds = cloth / RINGS, flap = opts.flap || 0;
+  const breathe = t > AT.full ? 1 + .075 * Math.exp(-(t - AT.full) * .9) * Math.cos((t - AT.full - .25) * 3.1) + .008 * Math.sin(S.t * 2.1) : 1;
+  const dent = .3 * R * ramp(t, AT.lopsided - .3, AT.lopsided + .6) * (1 - ramp(t, AT.snap - 1.2, AT.snap + .3));
+  for (let j = 0; j <= COLS; j++) {
+    const a = (j % COLS) / COLS * TAU, seam = j % SUB === 0;
+    const row = []; let r = .05 * R, y = 0, prevR = r;
+    for (let i = 0; i <= RINGS; i++) {
+      const s = i / RINGS;
+      const o = opts.open ? opts.open(s, a) : openness(s, a, t);
+      const loose = 1 - clamp(o, 0, 1);
+      // Spare cloth hangs in folds when shut, and puffs out between seams when full.
+      const fold = 1 + loose * (.55 * (ring(a, 5, s * 2 + S.t * 1.7) - .5) + .4 * Math.sin(a * 9 + s * 5) * loose);
+      let want = (.02 + .03 * s + capRadius(s, o) * breathe) * R * fold * (seam ? 1 : 1 + .03 * o * s);
+      want += R * (flap * .5 * s + .05 * loose * s) * (ring(a, 2.2, S.t * 7 + s * 3) - .5);
+      if (i) { want = clamp(want, prevR - ds * .97, prevR + ds * .97); y -= Math.sqrt(Math.max(0, ds * ds - (want - prevR) ** 2)); }
+      r = Math.max(want, .01 * R); prevR = r;
+      row.push([r * Math.cos(a), y, r * Math.sin(a)]);
+    }
+    pts.push(row);
+  }
+  // Hang everything from the rim, and push the dent in at the crown.
+  let rim = 0; for (let j = 0; j < COLS; j++) rim += pts[j][RINGS][1] / COLS;
+  for (const row of pts) row.forEach((p, i) => { p[1] = lerp(p[1] - rim, (p[1] - row[RINGS][1]), smooth((i / RINGS - .5) * 2)); if (dent) p[1] -= dent * Math.exp(-((Math.hypot(p[0] - .12 * R, p[2]) / (.34 * R)) ** 2)) * (i < RINGS * .7 ? 1 : 0); });
+  return pts;
+}
+
+/** Place a cloth point on screen. The axis runs up from the root, leaning and,
+ *  while nothing is inflated yet, snaking like a streamer. */
+function placer(root, lean, start, snake) {
+  const sin = Math.sin(VIEW), cos = Math.cos(VIEW);
+  return ([x, y, z]) => {
+    const up = start + y, wave = snake * (up / H) ** 1.5 * H * (Math.sin(up / H * 13 - S.t * 11) + .5 * Math.sin(up / H * 24 - S.t * 17));
+    const sx = x + wave, sy = up * cos * 1.03 - z * sin;
+    return [root[0] + sx * Math.cos(lean) + sy * Math.sin(lean), root[1] - sy * Math.cos(lean) + sx * Math.sin(lean), z * cos + up * sin * .6];
+  };
+}
+
+const LIGHT = (() => { const v = [-.5, .72, -.48], l = Math.hypot(...v); return v.map((k) => k / l); })();
+function drawCanopy(pts, place, look, tear) {
+  const at = pts.map((row) => row.map(place)), quads = [];
+  const normal = pts.map((row, j) => row.map((p, i) => {
+    const L = pts[(j + COLS - 1) % COLS][i], M = pts[(j + 1) % COLS][i], U = row[Math.max(0, i - 1)], D = row[Math.min(RINGS, i + 1)];
+    const e = [M[0] - L[0], M[1] - L[1], M[2] - L[2]], f = [D[0] - U[0], D[1] - U[1], D[2] - U[2]];
+    let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]]; const l = Math.hypot(...n) || 1;
+    return n.map((k) => k / l);
+  }));
+  for (let j = 0; j < COLS; j++) for (let i = 0; i < RINGS; i++) {
+    const s = (i + .5) / RINGS, g = Math.floor(j / SUB);
+    if (tear && tear(g, s, j)) continue;
+    const colour = look(s, g); if (!colour) continue;
+    const q = [normal[j][i], normal[j + 1][i], normal[j + 1][i + 1], normal[j][i + 1]], n = [0, 1, 2].map((k) => (q[0][k] + q[1][k] + q[2][k] + q[3][k]) / 4);
+    const a = at[j][i], b = at[j + 1][i], d = at[j + 1][i + 1];
+    const facing = -n[2] * Math.cos(VIEW) - n[1] * Math.sin(VIEW) > 0;
+    const lit = n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2], up = Math.max(0, lit);
+    // Outside: sunlit cloth with a soft sheen. Inside: dim, glowing where the sun comes through.
+    const shade = facing ? .7 + .27 * lit + .14 * up ** 10 : .46 + .3 * up;
+    quads.push([a, b, d, at[j][i + 1], colour, shade]);
+  }
+  quads.sort((a, b) => (b[0][2] + b[2][2]) - (a[0][2] + a[2][2]));
+  c.lineJoin = 'round'; c.lineWidth = .9;
+  for (const [a, b, d, e, col, k] of quads) {
+    c.fillStyle = c.strokeStyle = `rgb(${col.map((v) => Math.round(clamp(v * k, 0, 255))).join()})`;
+    c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.lineTo(d[0], d[1]); c.lineTo(e[0], e[1]); c.closePath(); c.fill(); c.stroke();
+  }
+  // Seams running from crown to rim.
+  c.strokeStyle = 'rgba(70,60,75,.22)'; c.lineWidth = .7;
+  for (let j = 0; j < COLS; j += SUB) { if (pts[j][RINGS >> 1][2] > 0) continue; c.beginPath(); for (let i = 1; i <= RINGS; i++) { if (tear && tear(j / SUB, i / RINGS, j)) break; c.lineTo(at[j][i][0], at[j][i][1]); } c.stroke(); }
+  return at;
+}
+const CLOTH = [246, 243, 250], ORANGE = [255, 146, 86];
+const mainLook = (s, g) => (s > .775 && s < .845 ? null : s >= .845 ? ORANGE : g % 9 === 4 ? [255, 190, 140] : CLOTH);
+const drogueLook = (s) => (Math.floor(s * 7) % 2 ? null : ORANGE);
+
+function drawLines(root, at, behind, slack, alpha) {
+  c.strokeStyle = `rgba(222,214,196,${alpha})`; c.lineWidth = .8;
+  for (let j = 0; j < COLS; j += SUB) {
+    const p = at[j][RINGS]; if ((p[2] > at[0][RINGS][2] * 0 + S.mid) !== behind) continue;
+    const g = j / SUB; if (S.torn > .3 && S.tearGores.includes(g)) { const k = noise(g * 7, S.t * 6) - .5; c.beginPath(); c.moveTo(...root); c.quadraticCurveTo(lerp(root[0], p[0], .4) + k * 30, lerp(root[1], p[1], .5), lerp(root[0], p[0], .7) + k * 60, lerp(root[1], p[1], .7)); c.stroke(); continue; }
+    const mx = (root[0] + p[0]) / 2 + slack * (noise(j, S.t * 5) - .5) * 40, my = (root[1] + p[1]) / 2;
+    c.beginPath(); c.moveTo(root[0], root[1]); c.quadraticCurveTo(mx, my, p[0], p[1]); c.stroke();
+  }
+  // The gap: the lines carry on across it, so it reads as dark mesh.
+}
+
+function drawGap(pts, place) {
+  const i0 = Math.round(.775 * RINGS), i1 = Math.round(.845 * RINGS) || i0 + 1;
+  c.strokeStyle = 'rgba(28,24,34,.85)';
+  for (let j = 0; j < COLS; j++) { if (pts[j][i0][2] > 0) continue; const a = place(pts[j][i0]), b = place(pts[j][i1]); c.lineWidth = 1.1; c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke(); }
+}
+
+// ------------------------------------------------------------------ simulation
+function chuteArea(t) { // share of full area, from openness round the rim and crown
+  let sum = 0; for (let k = 0; k < 14; k++) { const a = k / 14 * TAU; sum += .35 * openness(.4, a, t) ** 2 + .65 * openness(1, a, t) ** 2; }
+  return sum / 14;
+}
+
+function step(dt) {
+  S.t += dt;
+  if (S.over) return;
+  let limit = 118;                                   // capsule alone
+  if (S.state === 'drogue') {
+    S.tDrogue += dt; limit = lerp(118, 72, ramp(S.tDrogue, .3, .8));
+    if (S.tooFast && S.tDrogue > .9) { S.drogueGone = { x: 0, y: 0, vx: rnd(-40, 40), vy: -520 }; startMain(); }
+    else if (S.tDrogue > DROGUE_TIME) startMain();
+  }
+  if (S.state === 'main') {
+    if (!S.tooFast) limit = lerp(72, 84, ramp(S.tMain, 0, AT.crown));
+    S.tMain += dt * (S.tooFast ? 1.7 : 1);           // more air, faster opening
+    if (S.tooFast && S.tMain > AT.lopsided + 1.4 && !S.tearGores.length) { const g = Math.floor(rnd(GORES)); S.tearGores = [g, (g + 1) % GORES, (g + 2) % GORES, (g + 11) % GORES, (g + 19) % GORES]; S.jolt = 1; }
+    if (S.tearGores.length) S.torn = Math.min(1, S.torn + dt * 2.6);
+    limit = Math.min(limit, S.torn > .2 ? 58 : 8 / Math.max(.05, chuteArea(S.tMain)));
+  }
+  const slowdown = clamp(9.8 * ((S.v / limit) ** 2 - 1), -9.8, S.state === 'falling' ? 34 : 62);
+  S.load += (Math.max(0, slowdown) / 40 - S.load) * Math.min(1, dt * 12);
+  if (slowdown > 30 && S.state === 'main') S.jolt = Math.max(S.jolt, .6);
+  S.v = Math.max(6, S.v - slowdown * dt); S.alt = Math.max(0, S.alt - S.v * dt * 1.6);
+  S.scroll += (18 + S.v * 3.4) * dt; S.jolt *= Math.exp(-5 * dt);
+  // The canopy wanders; the capsule is a pendulum chasing it, and kicks when it opens.
+  const taken = S.state === 'main' ? ramp(S.tMain, 0, AT.crown) : 0, uneven = ramp(S.tMain, AT.bulb, AT.lopsided + .6) * (1 - ramp(S.tMain, AT.snap, AT.full));
+  const wander = lerp(.16 * (noise(S.t * 1.8, S.seed) - .5), .05 * (noise(S.t * .55, S.seed) - .5) + .28 * uneven * (noise(S.t * .7, 3 + S.seed) - .5) + S.torn * .5 * (noise(S.t * 2.4, 8) - .5), taken);
+  S.leanV += ((wander - S.lean) * 14 - S.leanV * 4) * dt; S.lean += S.leanV * dt;
+  const grip = S.state === 'falling' ? 5 : lerp(14, 10, taken), damp = S.state === 'falling' ? .15 : lerp(1.9, 1, taken);
+  const buffet = S.state === 'falling' ? 2.6 * (noise(S.t * 1.7, 5) - .5) : .8 * (noise(S.t * 2.2, 6) - .5);
+  S.swingV += ((S.lean - S.swing) * grip - S.swingV * damp + buffet + S.jolt * 1.2 * Math.sin(S.t * 21)) * dt; S.swing += S.swingV * dt;
+  if (S.bag) { S.bag.t += dt; }
+  if (S.drogueGone) { S.drogueGone.x += S.drogueGone.vx * dt; S.drogueGone.y += S.drogueGone.vy * dt; }
+  for (const b of S.bits) { b.t += dt; b.x += b.vx * dt; b.y += b.vy * dt; b.r += b.w * dt; }
+  S.bits = S.bits.filter((b) => b.t < 2.5);
+  if (S.alt <= 0) S.over = true;
+}
+function startMain() { S.state = 'main'; S.tMain = 0; }
+
+// --------------------------------------------------------------------- drawing
+function cloudSprite() {
+  const s = document.createElement('canvas'); s.width = 320; s.height = 160; const g = s.getContext('2d');
+  const heaps = Array.from({ length: 7 }, (_, i) => ({ x: 72 + i * 29 + rnd(-8, 8), h: rnd(20, 34) + 34 * Math.sin((i + .6) / 7 * Math.PI) }));
+  const blob = (x, y, r, tone, a) => { const k = g.createRadialGradient(x, y, 0, x, y, r); k.addColorStop(0, `rgba(${tone},${a})`); k.addColorStop(.5, `rgba(${tone},${a * .55})`); k.addColorStop(1, `rgba(${tone},0)`); g.fillStyle = k; g.fillRect(x - r, y - r, 2 * r, 2 * r); };
+  for (const h of heaps) for (let i = 0; i < 34; i++) { const up = rnd() ** .9, w = 26 * (1 - up * .5); blob(h.x + rnd(-w, w), 112 - up * h.h, rnd(13, 26), up > .28 ? '255,255,255' : '206,218,235', .13); }
+  return s;
+}
+const CLOUDS = [cloudSprite(), cloudSprite(), cloudSprite()];
+const sky = Array.from({ length: 11 }, (_, i) => ({ x: rnd(), y: rnd(), z: i < 7 ? rnd(.25, .5) : rnd(.8, 1.3), k: i % 3 }));
+
+function drawSky() {
+  const g = c.createLinearGradient(0, 0, 0, H), high = clamp(S.alt / 9000, 0, 1);
+  g.addColorStop(0, `rgb(${Math.round(lerp(62, 22, high))},${Math.round(lerp(120, 58, high))},${Math.round(lerp(190, 118, high))})`);
+  g.addColorStop(1, `rgb(${Math.round(lerp(168, 104, high))},${Math.round(lerp(200, 158, high))},${Math.round(lerp(226, 206, high))})`);
+  c.fillStyle = g; c.fillRect(-20, -20, W + 40, H + 40);
+  for (const k of sky) {
+    const h = H * .3 * k.z, y = ((k.y * (H + 2 * h) - S.scroll * k.z) % (H + 2 * h) + H + 2 * h) % (H + 2 * h) - h, blur = 1 + clamp(S.v / 260, 0, 1) * k.z * .8;
+    c.globalAlpha = (k.z > .7 ? .55 : .85) / blur; c.drawImage(CLOUDS[k.k], k.x * W * 1.3 - W * .25, y - h * blur / 2, h * 2, h * blur);
+  }
+  c.globalAlpha = 1;
+}
+
+function drawCapsule(root, tilt, u) {
+  c.save(); c.translate(root[0], root[1]); c.rotate(tilt); c.scale(u, u); c.translate(0, 1.42);
+  const metal = (w) => { const m = c.createLinearGradient(-w, 0, w, 0); m.addColorStop(0, '#6d747f'); m.addColorStop(.3, '#c3c8d0'); m.addColorStop(.45, '#eceef2'); m.addColorStop(.75, '#a9afb9'); m.addColorStop(1, '#565c67'); return m; };
+  const poly = (p) => { c.beginPath(); for (const q of p) c.lineTo(...q); c.closePath(); };
+  poly([[-.28, -1.36], [.28, -1.36], [.44, -1], [-.44, -1]]); c.fillStyle = S.state === 'falling' ? metal(.44) : '#2c313b'; c.fill();
+  poly([[-.44, -1], [.44, -1], [1, .5], [-1, .5]]); c.fillStyle = metal(1); c.fill();
+  const soot = c.createLinearGradient(0, .5, 0, -.7); soot.addColorStop(0, 'rgba(35,25,20,.75)'); soot.addColorStop(1, 'rgba(60,45,35,0)'); c.fillStyle = soot; c.fill();
+  c.strokeStyle = 'rgba(35,40,50,.4)'; c.lineWidth = .02;
+  for (const y of [-.72, -.3, .12, .36]) { const w = .44 + (y + 1) / 1.5 * .56; c.beginPath(); c.moveTo(-w, y); c.quadraticCurveTo(0, y + .05, w, y); c.stroke(); }
+  c.fillStyle = '#59606c'; c.beginPath(); c.ellipse(0, -.42, .19, .21, 0, 0, 7); c.fill(); c.fillStyle = '#10151e'; c.beginPath(); c.ellipse(0, -.42, .14, .16, 0, 0, 7); c.fill();
+  c.fillStyle = '#2a211c'; c.beginPath(); c.moveTo(-1.06, .5); c.lineTo(1.06, .5); c.quadraticCurveTo(1.02, .64, .8, .71); c.quadraticCurveTo(0, .93, -.8, .71); c.quadraticCurveTo(-1.02, .64, -1.06, .5); c.fill();
+  c.restore();
+}
+
+/** Which bits of cloth a tear has taken: from the rim upwards, with ragged edges. */
+const tearer = () => (S.torn ? (g, s, j) => S.tearGores.includes(g) && s > 1.02 - S.torn * (.86 + .12 * noise(g * 9, 1)) + .1 * noise(j * 3.3, s * 14) : null);
+
+function draw() {
+  c.save(); drawSky();
+  if (!calm && S.jolt > .02) c.translate(rnd(-1, 1) * S.jolt * 4, rnd(-1, 1) * S.jolt * 4);
+  const u = H * .047, root = [W / 2 - S.lean * H * .22, H * (.835 + .012 * S.load)], R = H * .185, reach = H * .33;
+
+  if (S.drogueGone) { const o = [root[0] + S.drogueGone.x, root[1] - H * DROGUE_LINE + S.drogueGone.y]; drawDrogue(o, R * .2, 0, .2, false); }
+  if (S.state === 'drogue') {
+    const out = ramp(S.tDrogue, 0, .35), len = H * DROGUE_LINE * out, o = [root[0] + Math.sin(S.lean) * len, root[1] - Math.cos(S.lean) * len];
+    c.strokeStyle = 'rgba(225,215,195,.9)'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(...root); c.quadraticCurveTo((root[0] + o[0]) / 2 + (1 - out) * 24 * Math.sin(S.t * 30), (root[1] + o[1]) / 2, ...o); c.stroke();
+    drawDrogue(o, R * .24, S.lean, ramp(S.tDrogue, .3, .62), true);
+  }
+  if (S.state === 'main') drawMain(root, R, reach);
+  drawCapsule(root, S.swing, u);
+  for (const b of S.bits) { c.save(); c.globalAlpha = 1 - b.t / 2.5; c.translate(b.x, b.y); c.rotate(b.r); c.fillStyle = '#f2eef6'; c.fillRect(-b.s, -b.s * .4, b.s * 2, b.s * .8); c.restore(); }
+  c.restore();
+}
+
+function drawDrogue(root, R, lean, open, lines) {
+  S.drogueAt = root;
+  S.mid = 0;
+  const pts = canopy(9, R, { open: (s) => open * (.92 + .05 * Math.sin(S.t * 23)) }), place = placer(root, lean, R * 1.9, (1 - open) * .1);
+  if (lines) { const at = pts.map((r) => r.map(place)); drawLinesTo(root, at); }
+  drawCanopy(pts, place, drogueLook);
+}
+function drawLinesTo(root, at) { c.strokeStyle = 'rgba(222,214,196,.7)'; c.lineWidth = .7; for (let j = 0; j < COLS; j += 4) { c.beginPath(); c.moveTo(...root); c.lineTo(at[j][RINGS][0], at[j][RINGS][1]); c.stroke(); } }
+
+function drawMain(root, R, reach) {
+  const t = S.tMain, pull = clamp(t / AT.lines, 0, 1), out = pull * pull * (1.6 - .6 * pull), length = reach * out, snake = .05 * (1 - ramp(t, AT.crown, AT.lopsided)) + S.torn * .006;
+  const shed = clamp((t - AT.lines) / (AT.stripped - AT.lines), 0, 1); // continues at the same pace     // cloth leaving the bag
+  const place = placer(root, S.lean, length, snake), cloth = 1.75 * R;
+  if (shed <= 0) {                                                        // lines only, with the bag at the tip
+    c.strokeStyle = 'rgba(228,218,196,.95)'; c.lineWidth = 2.4; c.lineCap = 'round'; c.beginPath();
+    for (let k = 0; k <= 24; k++) { const p = placer(root, S.lean, 0, snake)([0, length * k / 24, 0]); c.lineTo(p[0], p[1]); } c.stroke();
+    drawBag(place([0, 0, 0]), root); return;
+  }
+  const pts = canopy(t, R, { flap: S.torn * .9, open: S.torn ? (s, a) => lerp(openness(s, a, t), .42 + .34 * ring(a, 1.7, S.t * 2.5), S.torn * (.35 + .65 * s)) : null });
+  if (shed < 1) for (const row of pts) row.forEach((p) => { p[1] = Math.min(p[1], cloth * shed); });
+  S.mid = 0; let m = 0; const flat = pts.map((r) => r.map(place)); for (let j = 0; j < COLS; j++) m += flat[j][RINGS][2] / COLS; S.mid = m;
+  const slack = (1 - ramp(t, AT.lines, AT.crown)) * .5;
+  drawLines(root, flat, true, slack, .55);
+  drawCanopy(pts, place, mainLook, tearer());
+  if (!S.torn) drawGap(pts, place);
+  drawLines(root, flat, false, slack, .9);
+  // The empty bag and drogue carry on without it.
+  const tip = place([0, cloth * Math.min(1, shed), 0]), away = Math.max(0, t - AT.stripped);
+  if (away < 1.2) drawBag([tip[0] + Math.sin(S.lean) * away * H * .8, tip[1] - away * H * (.8 + away)], root);
+}
+/** The bag, and the drogue pulling it. The drogue is always one line-length
+ *  ahead, so it carries on smoothly from where it was flying. */
+function drawBag(at) {
+  if (!S.tooFast) {
+    const o = [at[0] + Math.sin(S.lean) * H * DROGUE_LINE, at[1] - Math.cos(S.lean) * H * DROGUE_LINE];
+    c.strokeStyle = 'rgba(225,215,195,.9)'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(...at); c.lineTo(...o); c.stroke();
+    if (o[1] > -H * .1) drawDrogue(o, H * .185 * .24, S.lean, 1, true);
+  }
+  c.save(); c.translate(at[0], at[1]); c.rotate(S.lean + .3 * Math.sin(S.t * 13) * ramp(S.tMain, .1, .5)); c.fillStyle = '#4c4350'; c.beginPath(); c.ellipse(0, -5, 5, 9, 0, 0, 7); c.fill(); c.restore();
+}
+
+let shown = '';
+function readout() {
+  $('speed').style.width = clamp(S.v / 330, 0, 1) * 100 + '%';
+  $('speed').style.background = S.v > TOO_FAST ? '#e24b4a' : S.v > 20 ? '#ef9f27' : '#97c459';
+  $('speedText').textContent = `${Math.round(S.v)} m/s`;
+  $('open').setAttribute('aria-disabled', S.state !== 'falling');
+  const t = S.tMain, text =
+    S.over ? (S.state === 'falling' ? 'Hit the ground: the parachute never opened.' : S.v < 12 ? 'Safe landing.' : S.torn ? 'Hit the ground too hard under a torn parachute. Open it slower next time.' : 'Hit the ground before the parachute finished opening.')
+    : S.torn ? 'It opened too fast and tore. It can barely slow you down.'
+    : S.state === 'falling' ? (S.v > TOO_FAST ? 'Falling too fast to open safely. The air is slowing you: wait.' : 'Slow enough now. Open the parachute.')
+    : S.state === 'drogue' ? 'The small chute comes first and steadies the capsule.'
+    : t < AT.stripped ? 'The small chute lets go and drags the big one out: lines first, then cloth.'
+    : t < AT.lopsided ? 'Air runs up the inside and fills the top.'
+    : t < AT.snap ? 'The mouth is still bunched up, so it opens lopsided.'
+    : t < AT.full + .4 ? 'The rim snaps open.' : 'Fully open. A gentle ride down from here.';
+  if (text !== shown) $('msg').textContent = shown = text;
+}
+
+const ACTIONS = {
+  open: () => { if (S.state !== 'falling' || S.over) return; S.tooFast = S.v > TOO_FAST; S.state = 'drogue'; S.tDrogue = 0; S.jolt = .3; },
+  slow: () => $('slow').setAttribute('aria-pressed', $('slow').getAttribute('aria-pressed') !== 'true'),
+  again: restart,
+};
+for (const id in ACTIONS) $(id).onclick = ACTIONS[id];
+const KEYS = { p: 'open', m: 'slow', r: 'again' };
+addEventListener('keydown', (e) => { const id = KEYS[e.key.toLowerCase()]; if (id && !e.repeat && !e.metaKey && !e.ctrlKey) ACTIONS[id](); });
+
+function syncSize() {
+  const r = canvas.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); if (!r.width) return;
+  W = r.width; H = r.height; const w = Math.round(W * d), h = Math.round(H * d);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } c.setTransform(d, 0, 0, d, 0, 0);
+}
+restart();
+let last = performance.now();
+function loop(now) { syncSize(); if (W) { step(clamp((now - last) / 1000, 0, .05) * ($('slow').getAttribute('aria-pressed') === 'true' ? .3 : 1)); draw(); readout(); } last = now; requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+</script>
+</html>

@@ -138,6 +138,12 @@ the lesson is mostly about the build, and the fix is in the builder.
   parts. Going up, a rocket with its weight too low wants to flip, so v1 needs
   fins as a part. Build this with the reentry slice.
 
+**Parachute.** One press does everything: a small drogue chute first, then the
+main. Opening above a set speed rips the drogue off and tears the main from the
+rim upwards, leaving a hard landing. The lesson is when to open, so there is no
+second button. The prototype uses 220 m/s as a placeholder; the real limit comes
+from air density times speed squared.
+
 The debrief names the cause: "Too much weight in the nose, so the air turned it
 nose first. Next time, put the weight low."
 
@@ -429,7 +435,8 @@ starts.
 ## 10. Visual effects
 
 Open `tools/effects-prototype.html` to see the approved effects, and
-`tools/effects-reentry.html` for reentry. They are references for the look,
+`tools/effects-reentry.html` for reentry and `tools/effects-parachute.html` for
+the parachute. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
 
@@ -462,6 +469,7 @@ copy their physics.
 | Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
 | Reentry | In `effects-reentry.html`, which replaces the simpler version in the prototype. Starts faint high up, builds, then fades. One continuous wake, white-hot at whichever face meets the air. |
 | Reentry burn-through | The hull is a grid of material and the plasma eats whatever it actually touches: glow, melt, gone, with the frame outlasting the skin and scorched metal behind the edge. **No scripted parts falling off.** A piece comes loose only when the burn has cut it free. Break-up is cracking, not a fireball. |
+| Parachute | Follows wind-tunnel footage. The drogue lets go and drags the bag out in one unbroken pull; lines, then cloth as a streamer; air runs up the inside; the top fills while the mouth stays bunched; about 3 s **lopsided** with a dented top; then the rim snaps open at once, overshoots slightly and settles. The cloth cannot stretch, so narrow means long. Never open it evenly. |
 | Stage separation | Spark ring; the dropped stage tumbles away. |
 
 Fuel colours are recognisable families, not exact: real plume colour depends on
@@ -471,7 +479,6 @@ the exact exhaust mix.
 
 - Slice 2 or 3: steering thruster puffs.
 - Slice 4: several engines on one stage, with plumes merging high up.
-- Slice 5: parachute.
 - Moon missions: landing dust that flies in straight lines and drops at once.
 - Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
   sound, clouds passing, fairings and side boosters, touchdown, sun glint and

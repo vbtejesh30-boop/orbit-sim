@@ -80,7 +80,7 @@ catches it.
   without asking. Glow can be added later as a single post-process pass.
 - **Effects read from the simulation and never calculate their own numbers.**
   The approved look of every plume, explosion and reentry glow is in
-  `tools/effects-prototype.html` and `tools/effects-reentry.html`, with the rules in `DESIGN.md` section 10. Match
+  the `tools/effects-*.html` files, with the rules in `DESIGN.md` section 10. Match
   the look, but take pressure, heat and nozzle width from the game.
 - **Privacy.** No accounts, no login, no chat, no location, no ad SDKs, no
   third-party analytics. Progress saves locally. Aggregate counters only, with
