@@ -438,9 +438,11 @@ starts.
 
 Open `tools/effects-prototype.html` to see the approved effects, and
 `tools/effects-reentry.html` for reentry, `tools/effects-parachute.html` for the
-parachute, `tools/effects-engines.html` for engine start, run and shutdown, and
-`tools/effects-clusters.html` for several engines together.
-Where the engines file and the prototype differ, the engines file wins. They are references for the look,
+parachute, `tools/effects-engines.html` for engine start, run and shutdown,
+`tools/effects-clusters.html` for several engines together, and
+`tools/effects-more-engines.html` for methalox, solid, landing, nuclear, ion and
+aerospike engines.
+Where these files and the prototype differ, the newer files win. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
 
@@ -464,6 +466,11 @@ copy their physics.
 - **Plumes add up as numbers, not as light.** All engines write heat and thickness
   into one grid, and colour comes from the average heat at the end. Drawing each
   plume as light on top of the last burns clusters out to a white slab.
+- **Demo timings are not game timings.** The solid booster in
+  `effects-more-engines.html` burns out after 15 seconds only so nobody has to wait
+  for it. Real large boosters burn for about two minutes. In the game a burn lasts
+  until the propellant is gone, from `compile()`. Never copy 15 seconds into the
+  parts data.
 - **Particle counts adapt to the device**, and the reduced-motion setting turns
   off shake and flashes.
 
@@ -473,10 +480,13 @@ copy their physics.
 |---|---|
 | Ground engine plume | Layered flame that starts at the nozzle edge. Shock diamonds near sea level stretch and fade by about 10 km. Widens a lot as air thins. |
 | Space engine plume | Bigger bell. One shape that morphs from a tight beam to a see-through umbrella opening downwards, no separate middle beam, at 40% of a ground engine's spread. Near the ground the air squeezes the flame off the bell wall: it wobbles, flickers and leaves a gap at the rim. |
-| Aerospike plume | Starts at the top of the spike and hugs it. Stays close to a column at every altitude. |
-| Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox blue. Hypergolic faint, with a rust-red cloud on ignition. Solid bright, sparks, thick white smoke, cannot be shut down. |
-| Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. |
-| Ion | Faint blue ring narrowing to a thin beam. Works only in near-vacuum. |
+| Aerospike | From real footage. Near the ground the flame runs down the dark spike as thin bright lines, pinches to a point at the tip, then opens into one straight column with a row of darker ovals inside. **It never sways.** With less air it eases outwards by itself. Starts with smoke, then a flame below the spike that snaps up onto it. |
+| Methalox | From real footage. See-through violet with brighter blue edges, swelling just below the bell, with a small bright spear inside at each squeeze. White vapour drifts around the bell. |
+| Solid booster | From real footage, made heavier on purpose. A straight, wide, golden beam with a white-hot core near the ground: it should look like the strongest engine on the rocket. Blinding flash at ignition, sparks, smoke lower down. Runs out with rolling fireballs and black smoke, then flames licking upwards. |
+| Landing engine | No spark: a rust-red puff and full power at once, clean pale flame, another puff at shutdown. Restarts freely. |
+| Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox violet. Hypergolic pale pink-orange. Solid golden, cannot be shut down. |
+| Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. The reactor glows first and thrust follows seconds later; after shutdown, cooling gas comes in pulses. Near the ground the hydrogen burns in the air, so the edges turn salmon. |
+| Ion | From a real photo. A bright dot in the middle lights first, then a wide glowing ring, then a soft blue beam that fades into space. Works only in near-vacuum. |
 | Kerolox start and stop | Orange fire and black smoke, then a clean jet. Near the ground the exhaust leaves the nozzle dark and lights up lower down. |
 | Hydrolox start and stop | Sparks, white vapour, dull red flame, fireball, then it snaps clear with a white disc below. Stopping: the disc climbs, a messy yellow flame for about 1 s, then vapour. The bell stays frosted. |
 | Space engine start and stop | Cold mist, green igniter flash, orange burst, then the umbrella. The bell glows red from the rim up after about 3 s and cools slowly. Its ribs are always drawn, hot or cold. |
@@ -494,6 +504,7 @@ the exact exhaust mix.
 
 **Still to design, with the slice that needs it.**
 
+- Hydrolox space engine: the approved space engine with a pale blue plume.
 - Slice 2 or 3: steering thruster puffs.
 - Moon missions: landing dust that flies in straight lines and drops at once.
 - Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
