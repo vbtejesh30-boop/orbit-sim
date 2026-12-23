@@ -438,7 +438,8 @@ starts.
 
 Open `tools/effects-prototype.html` to see the approved effects, and
 `tools/effects-reentry.html` for reentry, `tools/effects-parachute.html` for the
-parachute, and `tools/effects-engines.html` for engine start, run and shutdown.
+parachute, `tools/effects-engines.html` for engine start, run and shutdown, and
+`tools/effects-clusters.html` for several engines together.
 Where the engines file and the prototype differ, the engines file wins. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
@@ -460,6 +461,9 @@ copy their physics.
   window it lifted the flame above the nozzle. Test wide, short and phone shapes.
 - **Any dark backing comes from the flame picture itself**, or a black trail shows
   where there is no fire.
+- **Plumes add up as numbers, not as light.** All engines write heat and thickness
+  into one grid, and colour comes from the average heat at the end. Drawing each
+  plume as light on top of the last burns clusters out to a white slab.
 - **Particle counts adapt to the device**, and the reduced-motion setting turns
   off shake and flashes.
 
@@ -476,6 +480,7 @@ copy their physics.
 | Kerolox start and stop | Orange fire and black smoke, then a clean jet. Near the ground the exhaust leaves the nozzle dark and lights up lower down. |
 | Hydrolox start and stop | Sparks, white vapour, dull red flame, fireball, then it snaps clear with a white disc below. Stopping: the disc climbs, a messy yellow flame for about 1 s, then vapour. The bell stays frosted. |
 | Space engine start and stop | Cold mist, green igniter flash, orange burst, then the umbrella. The bell glows red from the rim up after about 3 s and cools slowly. Its ribs are always drawn, hot or cold. |
+| Several engines | Separate flames at the nozzles that run together lower down; side boosters stay separate near the ground. High up, one umbrella with brighter seams where plumes meet and, with three or more engines, a faint glow curling back up around them. Engines light in turn: middle first, then opposite pairs; side boosters before the core. A dead engine leaves a gap near the ground and the others fill it high up. |
 | Flameout | Sputters, collapses, vents a little vapour. |
 | Explosion in air | Rising fireball, lingering smoke, pressure ring, debris slowed by drag. |
 | Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
@@ -490,7 +495,6 @@ the exact exhaust mix.
 **Still to design, with the slice that needs it.**
 
 - Slice 2 or 3: steering thruster puffs.
-- Slice 4: several engines on one stage, with plumes merging high up.
 - Moon missions: landing dust that flies in straight lines and drops at once.
 - Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
   sound, clouds passing, fairings and side boosters, touchdown, sun glint and
