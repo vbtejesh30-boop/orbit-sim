@@ -474,7 +474,7 @@ copy their physics.
 - **Flashes are rare and small.** Never flash again on a quick restart, and never more
   than three times in a second: repeated flashes can trigger seizures. The
   reduced-motion setting turns them off completely.
-- **Know the source.** `tools/EFFECTS-SOURCES.md` lists the clip behind each effect,
+- **Know the source.** `tools/EFFECTS-SOURCES.md` lists the real engine behind each exhaust,
   what came from it and what is still a guess. Keep it up to date.
 - **Particle counts adapt to the device**, and the reduced-motion setting turns
   off shake and flashes.
