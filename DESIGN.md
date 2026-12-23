@@ -471,6 +471,11 @@ copy their physics.
   for it. Real large boosters burn for about two minutes. In the game a burn lasts
   until the propellant is gone, from `compile()`. Never copy 15 seconds into the
   parts data.
+- **Flashes are rare and small.** Never flash again on a quick restart, and never more
+  than three times in a second: repeated flashes can trigger seizures. The
+  reduced-motion setting turns them off completely.
+- **Know the source.** `tools/EFFECTS-SOURCES.md` lists the clip behind each effect,
+  what came from it and what is still a guess. Keep it up to date.
 - **Particle counts adapt to the device**, and the reduced-motion setting turns
   off shake and flashes.
 
@@ -484,8 +489,8 @@ copy their physics.
 | Methalox | From real footage. See-through violet with brighter blue edges. Near the ground it runs dead straight and narrows down to the first bright spear; it swells and ripples only below that. White vapour drifts around the bell. |
 | Solid booster | From real footage, made heavier on purpose. A straight, wide, golden beam with a white-hot core near the ground: it should look like the strongest engine on the rocket. Blinding flash at ignition, sparks, smoke lower down. Runs out in air with rolling fireballs and black smoke, then flames licking upwards. **In space there are no fireballs, black smoke or rising flames**: it fades, faint gas keeps leaking out, and slow glowing slag drifts away in straight lines. |
 | Hydrolox space engine | Huge bell, frosted at the top. Cold hydrogen drifts out, a small spark lights it, then a pale blue umbrella. |
-| Landing engine | No spark: a rust-red puff and full power at once, clean pale flame, another puff at shutdown. Restarts freely. |
-| Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox violet. Hypergolic pale pink-orange. Solid golden, cannot be shut down. |
+| Landing engine | From real footage. Two cold sprays touch and flash into fire, no igniter. Golden flame with orange edges near the ground, a warm see-through umbrella in space. Off at once: near the ground a last flame burns lazily inside the bell; in space only drops and vapour drift away. Restarts freely. |
+| Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox violet. Hypergolic golden, paler in space. Solid golden, cannot be shut down. |
 | Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. The reactor glows first and thrust follows seconds later; after shutdown, cooling gas comes in pulses. Near the ground the hydrogen burns in the air, so the edges turn salmon. |
 | Ion | From a real photo. A bright dot in the middle lights first, then a wide glowing ring, then a soft blue beam that fades into space. Works only in near-vacuum. |
 | Kerolox start and stop | Orange fire and black smoke, then a clean jet. Near the ground the exhaust leaves the nozzle dark and lights up lower down. |
