@@ -440,8 +440,8 @@ Open `tools/effects-prototype.html` to see the approved effects, and
 `tools/effects-reentry.html` for reentry, `tools/effects-parachute.html` for the
 parachute, `tools/effects-engines.html` for engine start, run and shutdown,
 `tools/effects-clusters.html` for several engines together, and
-`tools/effects-more-engines.html` for methalox, solid, landing, nuclear, ion and
-aerospike engines.
+`tools/effects-more-engines.html` for methalox, solid, landing, nuclear, ion,
+aerospike and hydrolox space engines.
 Where these files and the prototype differ, the newer files win. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
@@ -481,8 +481,9 @@ copy their physics.
 | Ground engine plume | Layered flame that starts at the nozzle edge. Shock diamonds near sea level stretch and fade by about 10 km. Widens a lot as air thins. |
 | Space engine plume | Bigger bell. One shape that morphs from a tight beam to a see-through umbrella opening downwards, no separate middle beam, at 40% of a ground engine's spread. Near the ground the air squeezes the flame off the bell wall: it wobbles, flickers and leaves a gap at the rim. |
 | Aerospike | From real footage. Near the ground the flame runs down the dark spike as thin bright lines, pinches to a point at the tip, then opens into one straight column with a row of darker ovals inside. **It never sways.** With less air it eases outwards by itself. Starts with smoke, then a flame below the spike that snaps up onto it. |
-| Methalox | From real footage. See-through violet with brighter blue edges, swelling just below the bell, with a small bright spear inside at each squeeze. White vapour drifts around the bell. |
-| Solid booster | From real footage, made heavier on purpose. A straight, wide, golden beam with a white-hot core near the ground: it should look like the strongest engine on the rocket. Blinding flash at ignition, sparks, smoke lower down. Runs out with rolling fireballs and black smoke, then flames licking upwards. |
+| Methalox | From real footage. See-through violet with brighter blue edges. Near the ground it runs dead straight and narrows down to the first bright spear; it swells and ripples only below that. White vapour drifts around the bell. |
+| Solid booster | From real footage, made heavier on purpose. A straight, wide, golden beam with a white-hot core near the ground: it should look like the strongest engine on the rocket. Blinding flash at ignition, sparks, smoke lower down. Runs out in air with rolling fireballs and black smoke, then flames licking upwards. **In space there are no fireballs, black smoke or rising flames**: it fades, faint gas keeps leaking out, and slow glowing slag drifts away in straight lines. |
+| Hydrolox space engine | Huge bell, frosted at the top. Cold hydrogen drifts out, a small spark lights it, then a pale blue umbrella. |
 | Landing engine | No spark: a rust-red puff and full power at once, clean pale flame, another puff at shutdown. Restarts freely. |
 | Colour by fuel | Kerolox orange and sooty. Hydrolox clear at the rim with a bright disc below, pale blue up high. Methalox violet. Hypergolic pale pink-orange. Solid golden, cannot be shut down. |
 | Nuclear | Bright white, bell glows hot. A style choice so it can be seen: the real exhaust should be much fainter, and the engine card says so. The reactor glows first and thrust follows seconds later; after shutdown, cooling gas comes in pulses. Near the ground the hydrogen burns in the air, so the edges turn salmon. |
@@ -504,7 +505,6 @@ the exact exhaust mix.
 
 **Still to design, with the slice that needs it.**
 
-- Hydrolox space engine: the approved space engine with a pale blue plume.
 - Slice 2 or 3: steering thruster puffs.
 - Moon missions: landing dust that flies in straight lines and drops at once.
 - Polish: ignition flash, pad steam and clamps, vapour cone near the speed of

@@ -2,9 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orbit Sim: the other six engines</title>
+<title>Orbit Sim: the other seven engines</title>
 <!--
-  Reference for methalox, solid, landing, nuclear, ion and aerospike engines.
+  Reference for methalox, solid, landing, nuclear, ion, aerospike and hydrolox
+  space engines.
   NOT part of the game. See DESIGN.md section 10. Air pressure and timings are
   stand-ins here; the game reads them from the simulation and the parts data.
 
@@ -31,7 +32,7 @@
   <p id="msg" aria-live="polite"></p>
   <div class="row">
     <button id="methalox">Methalox</button><button id="solid">Solid booster</button><button id="landing">Landing engine</button>
-    <button id="nuclear">Nuclear</button><button id="ion">Ion</button><button id="aerospike">Aerospike</button>
+    <button id="nuclear">Nuclear</button><button id="ion">Ion</button><button id="aerospike">Aerospike</button><button id="hydrospace">Hydrolox space</button>
   </div>
   <div class="row">
     <button id="engine" aria-pressed="false">Start engine</button>
@@ -39,7 +40,7 @@
     <button id="slow" aria-pressed="false">Slow motion</button>
   </div>
   <div class="row"><label for="alt">Altitude</label><input type="range" id="alt" min="0" max="70" step="1" value="0"><output id="altOut" for="alt">0 km</output></div>
-  <p><small>Keys: 1 to 6 choose an engine, Space start and stop, Z whole rocket, M slow motion, up and down arrows altitude.</small></p>
+  <p><small>Keys: 1 to 7 choose an engine, Space start and stop, Z whole rocket, M slow motion, up and down arrows altitude.</small></p>
 </main>
 <script>
 'use strict';
@@ -121,6 +122,10 @@ const ENGINES = {
     thin: [[0, 206, 104, 48], [.5, 255, 158, 84], [1.4, 255, 206, 146], [2.4, 255, 240, 214]],
     second: [[0, 120, 40, 14], [.6, 240, 110, 34], [2.4, 255, 200, 110]] },
 };
+ENGINES.hydrospace = { bell: 2.9, spread: .42, show: 60,
+  near: [[0, 150, 160, 226], [.5, 196, 204, 250], [1.2, 232, 234, 255], [2.4, 255, 253, 255]],
+  thin: [[0, 116, 134, 232], [.5, 170, 184, 255], [1.3, 216, 224, 255], [2.4, 248, 250, 255]],
+  second: [[0, 196, 74, 48], [.5, 250, 132, 82], [1.2, 255, 190, 150], [2.4, 255, 236, 224]] };
 const TILT = .11, SPIKE = 2.3;           // how far we look up at the engine; length of the spike
 const S = { kind: 'methalox', on: false, t: 0, tOn: 0, tOff: 99, jet0: 0, alt: 0, light: 0, shake: 0, heat: 0, spent: false, smoke: [], say: '' };
 const engine = () => ENGINES[S.kind], air = () => Math.exp(-S.alt / 5), thinness = () => smooth((1 - air()) * 1.4 - .3);
@@ -138,6 +143,7 @@ function run() {
     // 13 s of burn and 2 s of tail-off: DEMO ONLY, see the note at the top. The game burns until empty.
     case 'solid': return { jet: ramp(t, .02, .14) * lerp(1, .0, ramp(t, 13, 15.2)) * (t > 12.6 ? .8 + .4 * noise(t * 9, 2) : 1), dirty: ramp(t, 12.8, 14) * (1 - ramp(t, 15.4, 17.4)), gas: 0, flash: ramp(t, 0, .05) * (1 - ramp(t, .1, .5)) };
     case 'landing': return { jet: ramp(t, .12, .26), dirty: ramp(t, .02, .07) * (1 - ramp(t, .14, .36)), gas: 0 };
+    case 'hydrospace': return { jet: ramp(t, .75, 1.35), dirty: 0, gas: ramp(t, 0, .1) * (1 - ramp(t, .6, 1)), spark: ramp(t, .5, .62) * (1 - ramp(t, .85, 1.2)) };
     case 'nuclear': return { jet: ramp(t, 1.7, 4.4), dirty: 0, gas: ramp(t, .5, 1.3) * (1 - ramp(t, 2.2, 3.6)) };
     case 'ion': { const ok = vacuumOk(); return { jet: ok * ramp(t, .9, 2.1), dirty: 0, gas: ramp(t, .2, .5) * (1 - ramp(t, .8, 1.4)) * (.4 + .6 * (noise(t * 16, 4) > .5)) }; }
     // Smoke first, then a flame well below the spike that snaps back up onto it.
@@ -149,6 +155,7 @@ function run() {
     // The reactor stays hot after shutdown, so cooling gas is let through in pulses.
     case 'nuclear': { const n = Math.floor((o - 1.6) / 1.5), q = (o - 1.6) % 1.5, pulse = o > 1.6 && n < 5 ? Math.sin(Math.PI * Math.min(1, q / .8)) * .75 ** n : 0; return { jet: j * Math.max(1 - ramp(o, .1, 1.5), .16 * pulse), dirty: 0, gas: j * Math.max(.5 * ramp(o, .6, 1.2) * (1 - ramp(o, 1.3, 2)), pulse) }; }
     case 'ion': return { jet: j * (1 - ramp(o, 0, .25)), dirty: 0, gas: 0 };
+    case 'hydrospace': return { jet: j * (1 - ramp(o, 0, .3)), dirty: 0, gas: j * ramp(o, .15, .4) * (1 - ramp(o, .8, 2.6)) };
     case 'solid': return { jet: 0, dirty: 0, gas: 0 };
     default: return { jet: j * (1 - ramp(o, .03, .55)), dirty: j * ramp(o, .2, .5) * (1 - ramp(o, 1, 3.4)), gas: 0 };
   }
@@ -174,11 +181,16 @@ function step(dt) {
   } else if (k === 'solid') {
     many(70 * jet * (S.tOn < .5 ? 2.5 : 1), (s) => puff('spark', x + s * u * .7, y + u * rnd(0, 1), s * u * rnd(2, 9) * open, u * rnd(16, 34), u * rnd(.02, .05), rnd(.3, .8), 1, { drag: .5 }));
     // Running out: rolling fireballs and black smoke, then flames licking lazily upwards.
-    const late = dirty + (S.spent ? Math.exp(-S.tOff / 1.6) * .6 : 0), push = u * (S.on ? rnd(2, 9) : rnd(.2, 1.2));
+    const all = dirty + (S.spent ? Math.exp(-S.tOff / 1.6) * .6 : 0), late = all * smooth((p - .04) / .5), push = u * (S.on ? rnd(2, 9) : rnd(.2, 1.2));
+    // In space nothing can burn outside the nozzle, and nothing rises. Slow glowing slag drifts out in straight lines.
+    const bare = (1 - smooth((p - .02) / .25)) * (S.on ? all : Math.exp(-S.tOff / 5));
+    many(11 * bare, (s) => puff('slag', x + s * u * .5, y + u * .1, s * u * rnd(.1, .9), u * rnd(.7, 3), u * rnd(.03, .09), rnd(3, 6), 1, { drag: 0 }));
+    many(9 * bare, (s) => puff('vapour', x + s * u * .5, y + u * .2, s * u * rnd(.4, 2), u * rnd(1.2, 3), u * rnd(.5, .9), rnd(1.6, 3), .1, { grow: 4, drag: .1 }));
     many(34 * late, (s) => puff('soot', x + s * u * .7, y + u * rnd(.2, 1), s * u * rnd(.4, 1.8), push, u * rnd(.8, 1.3), rnd(1.2, 2.2), .6, { grow: 2.2, lift: u * 4 }));
     many(60 * late, (s) => puff('fire', x + s * u * .75, y + u * rnd(0, .8), s * u * rnd(.3, 1.6), push, u * rnd(.6, 1.2), rnd(.5, 1), .95, { grow: 1.8, lift: u * 5, front: rnd() < .12 }));
   } else if (k === 'landing') many(150 * dirty, (s) => puff('rust', x + s * u * .8, y + u * rnd(0, .8), s * u * rnd(.5, 2.4) * open, u * rnd(1, 5) * open ** .5, u * rnd(.5, 1), rnd(.45, 1.1), .72, { grow: 2.4 }));
   else if (k === 'nuclear') vapour(40 * gas, .42);
+  else if (k === 'hydrospace') { vapour(48 * gas, .34); many(70 * (run().spark || 0), (s) => puff('fire', x + s * u * .5, y + u * rnd(-.1, .6), s * u * rnd(.4, 2) * open, u * rnd(2, 6), u * rnd(.4, .8), rnd(.18, .4), .7)); }
   else if (k === 'aerospike') {
     const { soot = 0, pre = 0 } = run();
     many(16 * gas, (s) => puff('smoke', x + s * u * .9, y + u * rnd(0, .5), s * u * rnd(.2, 1), u * rnd(1, 2.6), u * rnd(.4, .7), rnd(1, 1.9), .4, { grow: 2.6, lift: u * 1.5 }));
@@ -192,7 +204,7 @@ function step(dt) {
   // How hot the metal is. The nuclear engine is a reactor: it glows before it makes thrust.
   const aim = k === 'nuclear' ? (S.on ? ramp(S.tOn, .3, 3.2) : 0) : k === 'landing' || k === 'aerospike' ? jet : k === 'ion' ? jet * .5 : 0;
   S.heat += (aim - S.heat) * Math.min(1, dt * (aim > S.heat ? (k === 'nuclear' ? 3 : .5) : k === 'nuclear' ? .22 : .45));
-  const glare = k === 'ion' ? .15 * jet : k === 'landing' ? .5 * jet : jet + .25 * dirty; S.light += (glare - S.light) * Math.min(1, dt * 12); S.shake = (k === 'ion' ? 0 : k === 'solid' ? 2.4 * jet : k === 'aerospike' ? .25 * jet : jet) * p;
+  const afterglow = k === 'solid' && S.spent ? .95 * Math.exp(-S.tOff / 5) : 0, glare = k === 'ion' ? .15 * jet : k === 'landing' ? .5 * jet : Math.max(jet + .25 * dirty * p, afterglow); S.light += (glare - S.light) * Math.min(1, dt * 12); S.shake = (k === 'ion' ? 0 : k === 'solid' ? 2.4 * jet : k === 'aerospike' ? .25 * jet : jet) * p;
 }
 
 // ------------------------------------------------------------------- the flame
@@ -230,7 +242,10 @@ function width(d, s) {
   }
   if (S.kind === 'ion') return 1.02 + .06 * d;
   if (spread === .42) { const q = squeezed(); return (1 + (.5 + 4.5 * s ** 1.3) * (d / 17) ** (1 - .5 * s) + .35 * p * smooth(d / 9)) * (1 - .34 * q * Math.exp(-d * .5)); }
-  if (S.kind === 'methalox') return (1 + (.2 + 11 * s ** 1.3) * (d / 24) ** (1 - .5 * s)) * (1 + .1 * waves() * (1 - Math.cos(2 * Math.PI * d / cell())) * Math.exp(-d / 22)) + .1 * p * d / 12;
+  if (S.kind === 'methalox') {   // straight and narrowing down to the first burst; it only swells and ripples after that
+    const L1 = cell(), v = waves(), past = Math.max(0, d - L1), open = 1 + 11 * s ** 1.3 * (d / 24) ** (1 - .5 * s);
+    return open * (1 - .2 * v * smooth(d / L1)) + v * (.05 * (1 - Math.cos(2 * Math.PI * past / L1)) * smooth(past / L1) + .012 * past);
+  }
   return 1 + (.3 + 11 * s ** 1.3) * (d / 24) ** (1 - .5 * s) + .42 * smooth(d / 9) * p + (S.kind === 'solid' ? p * (.2 * smooth(d / 3) + .04 * d - .0125 * d * (1 - s)) + .5 * s * smooth(d / 6) : 0);
 }
 /** Everything about one row of flame: heat, thickness, second colour, shock brightness. */
@@ -255,6 +270,9 @@ function row(d, r) {
     case 'landing': {
       const a = fall(20, 1.4); o.K = jet * a * (p * .42 + thin * 1.7 * w ** -.6); o.H = o.K * f * (p * .5 + thin * warm); o.core = .7 * p; o.ring = diamonds(5, 1.3, .8); o.glint = .5 * jet * seen * (1 - .6 * squeezed()); break;
     }
+    case 'hydrospace': {   // pale blue and see-through; near the ground the hydrogen also burns orange at the edges
+      const a = fall(22, 1.3); o.K = jet * a * (p * .6 + thin * 1.55 * w ** -.6); o.H = o.K * f * (p * .7 + thin * warm); o.core = .7; o.mix = .7 * p * smooth((d - 2) / 6); o.edge = .7 * p * smooth(d / 3); o.ring = diamonds(4, 1.5, .8); o.glint = .8 * jet * seen * (1 - .6 * squeezed()); break;
+    }
     case 'nuclear': {
       const a = fall(22, 1.3); o.K = jet * a * (p * .95 + thin * 1.5 * w ** -.62); o.H = o.K * f * (p * .85 + thin * (.45 + 1.1 * Math.exp(-d / 5))); o.core = .9; o.mix = .9 * p * smooth((d - 2) / 6); o.edge = .8 * p * smooth(d / 3); o.ring = diamonds(4, 1.5, .8);     // in air the hot hydrogen burns: salmon edges
        o.glint = .6 * jet * seen * (1 - .6 * squeezed()); break;
@@ -277,7 +295,7 @@ function row(d, r) {
     }
   }
   o.H *= .45 + .55 * jet;     // a flame that is still building is cooler
-  const soft = dirty * smooth((6 - d) / 5); if (soft > 0 && S.kind !== 'landing' && S.kind !== 'aerospike') { const k1 = soft * .8; o.K += k1; o.H += k1 * .34; o.dirty = k1 / (o.K || 1); }
+  const soft = dirty * smooth((6 - d) / 5) * (S.kind === 'solid' ? smooth(p * 3) : 1); if (soft > 0 && S.kind !== 'landing' && S.kind !== 'aerospike') { const k1 = soft * .8; o.K += k1; o.H += k1 * .34; o.dirty = k1 / (o.K || 1); }
   return o;
 }
 function burn(L) {
@@ -288,7 +306,7 @@ function burn(L) {
   const y0 = L.y * k, sq = squeezed(), grain = 13 / u, solid = S.kind === 'solid', scroll = S.t * (solid ? 260 : 150), cover = solid ? .97 : lerp(1, .9, thin), clear = solid ? 1.5 : lerp(1.7, 1.2, thin);
   for (let y = Math.max(0, Math.ceil(y0)); y < BH; y++) {
     const d = (y - y0) / u; r.w = width(d, s) * (r.pre ? lerp(.5, 1, r.jet) : 1); const o = row(d, r); if (o.K < .004) continue;
-    const w = r.w * u, sway = sq * (noise(S.t * 7 - d * .5, 7) - .5) * .5 * u * smooth(d / 2), cx = L.x * k + sway, amp = churn * u * Math.min(solid ? 3.2 : 1.7, solid ? .05 + .045 * d : steady < .2 ? .03 : steady < 1 ? .05 + .12 * Math.max(0, d - 5) : .08 + .12 * d), v = Math.round(y * grain - scroll), v2 = Math.round(y * grain * .33 - scroll * .4), vs = Math.round(y * grain * .5 - scroll);     // the booster's texture is stretched along the flow: speed
+    const w = r.w * u, sway = sq * (noise(S.t * 7 - d * .5, 7) - .5) * .5 * u * smooth(d / 2), cx = L.x * k + sway, amp = churn * u * Math.min(solid ? 3.2 : 1.7, solid ? .05 + .045 * d : steady < .2 ? .03 : steady < 1 ? .015 + .1 * Math.max(0, d - 1.8 * cell()) : .08 + .12 * d), v = Math.round(y * grain - scroll), v2 = Math.round(y * grain * .33 - scroll * .4), vs = Math.round(y * grain * .5 - scroll);     // the booster's texture is stretched along the flow: speed
     const from = Math.max(0, Math.floor(cx - w * 1.1 - amp * 1.4)), to = Math.min(BW - 1, Math.ceil(cx + w * 1.1 + amp * 1.4)), swell = (1.2 + .8 * smooth(d / 10));
     for (let x = from; x <= to; x++) {
       const a = roll(Math.round((x - cx) * grain), solid ? vs : v), b = roll(Math.round((x - cx) * grain * .33) + 90, v2), q = (x - cx + ((a - .47) + (solid ? .12 : 1.5) * (b - .47)) * amp * 1.5) / w, e2 = q * q; if (e2 >= 1) continue;
@@ -304,8 +322,8 @@ function burn(L) {
 }
 
 // ------------------------------------------------------------------ the rocket
-const bellHalf = (k) => S.kind === 'solid' ? lerp(.5, 1, k ** .8) : lerp(S.kind === 'landing' || S.kind === 'nuclear' ? .17 : .27, 1, 1 - (1 - k) ** 2.1);     // 0 throat, 1 rim
-const METAL = { methalox: [[52, 46, 44], [176, 140, 118], [128, 98, 84], [44, 36, 36]], solid: [[34, 33, 34], [92, 89, 88], [66, 64, 64], [24, 24, 26]], landing: [[44, 46, 54], [120, 124, 136], [84, 88, 100], [32, 34, 42]], nuclear: [[56, 58, 64], [150, 154, 162], [112, 116, 124], [42, 44, 50]] };
+const bellHalf = (k) => S.kind === 'solid' ? lerp(.5, 1, k ** .8) : lerp(S.kind === 'landing' || S.kind === 'nuclear' || S.kind === 'hydrospace' ? .17 : .27, 1, 1 - (1 - k) ** 2.1);     // 0 throat, 1 rim
+const METAL = { methalox: [[52, 46, 44], [176, 140, 118], [128, 98, 84], [44, 36, 36]], solid: [[34, 33, 34], [92, 89, 88], [66, 64, 64], [24, 24, 26]], landing: [[44, 46, 54], [120, 124, 136], [84, 88, 100], [32, 34, 42]], nuclear: [[56, 58, 64], [150, 154, 162], [112, 116, 124], [42, 44, 50]], hydrospace: [[58, 56, 58], [156, 150, 148], [112, 106, 106], [44, 42, 46]] };
 const across = (a, b, stops, dim = 1) => { const m = c.createLinearGradient(a, 0, b, 0); stops.forEach((q, i) => m.addColorStop([0, .3, .62, 1][i], `rgb(${q.map((v) => Math.round(v * dim)).join()})`)); return m; };
 const STEEL = [[58, 62, 70], [170, 175, 184], [122, 127, 136], [44, 47, 54]], BODY = [[104, 110, 120], [216, 220, 227], [172, 177, 186], [70, 75, 84]];
 
@@ -319,15 +337,15 @@ function drawBell(L, dim) {
     if (S.heat > .02) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = S.heat * .5; c.drawImage(GLOW.orange, -u * 1.1, y - lb - u * .8, u * 2.2, u * 1.3); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; }
   }
   c.beginPath(); c.ellipse(0, y, u, u * TILT, 0, 0, 7); c.fillStyle = '#0b0c10'; c.fill();
-  if (lit > .02) { c.save(); c.clip(); c.globalCompositeOperation = 'lighter'; c.globalAlpha = lit * .85; c.drawImage(k === 'methalox' || k === 'solid' ? GLOW.white : k === 'nuclear' ? GLOW.white : GLOW.orange, -u * 1.3, y - u * .5, u * 2.6, u); c.restore(); }
+  if (lit > .02) { c.save(); c.clip(); c.globalCompositeOperation = 'lighter'; c.globalAlpha = lit * .85; c.drawImage(k === 'methalox' || k === 'solid' || k === 'hydrospace' ? GLOW.white : k === 'nuclear' ? GLOW.white : GLOW.orange, -u * 1.3, y - u * .5, u * 2.6, u); c.restore(); }
   c.beginPath(); for (let i = 0; i <= 16; i++) c.lineTo(-bellHalf(i / 16) * u, y - lb * (1 - i / 16)); c.ellipse(0, y, u, u * TILT, 0, Math.PI, 0, true); for (let i = 16; i >= 0; i--) c.lineTo(bellHalf(i / 16) * u, y - lb * (1 - i / 16)); c.closePath(); c.fillStyle = across(-u, u, METAL[k], dim); c.fill();
   c.save(); c.clip();
-  if (k === 'methalox') { const g = c.createLinearGradient(0, y - lb, 0, y); g.addColorStop(0, `rgba(226,236,244,${.42 * (.4 + .6 * air())})`); g.addColorStop(.75, 'rgba(226,236,244,0)'); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb); }   // cold methane inside: a light frost
+  if (k === 'methalox' || k === 'hydrospace') { const g = c.createLinearGradient(0, y - lb, 0, y); g.addColorStop(0, `rgba(226,236,244,${.42 * (k === 'hydrospace' ? 1.5 : .4 + .6 * air())})`); g.addColorStop(k === 'hydrospace' ? .45 : .75, 'rgba(226,236,244,0)'); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb); }   // cold methane inside: a light frost
   if (S.heat > .01 && (k === 'landing' || k === 'nuclear')) {
     const h = S.heat, hi = k === 'nuclear' ? 1 : .72, g = c.createLinearGradient(0, y - lb, 0, y + u * .1); g.addColorStop(0, `rgba(255,${k === 'nuclear' ? 214 : 120},${k === 'nuclear' ? 150 : 60},${h * hi * (k === 'nuclear' ? .95 : .9)})`); g.addColorStop(.45, `rgba(255,120,46,${h * hi * .75})`); g.addColorStop(1, `rgba(190,40,20,${h * hi * .5})`); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb + u * .2);
     const e = c.createLinearGradient(-u, 0, u, 0); e.addColorStop(0, 'rgba(20,4,4,.5)'); e.addColorStop(.3, 'rgba(20,4,4,0)'); e.addColorStop(.65, 'rgba(20,4,4,.06)'); e.addColorStop(1, 'rgba(20,4,4,.55)'); c.fillStyle = e; c.globalAlpha = h; c.fillRect(-u, y - lb, u * 2, lb + u * .2); c.globalAlpha = 1;
   }
-  if (S.light > .02) { const tint = k === 'methalox' ? '190,180,255' : k === 'nuclear' ? '236,242,255' : '255,196,130', g = c.createLinearGradient(0, y + u * .1, 0, y - lb * .6); g.addColorStop(0, `rgba(${tint},${.5 * S.light})`); g.addColorStop(1, `rgba(${tint},0)`); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb + u * .2); }
+  if (S.light > .02) { const tint = k === 'methalox' || k === 'hydrospace' ? '190,190,255' : k === 'nuclear' ? '236,242,255' : '255,196,130', g = c.createLinearGradient(0, y + u * .1, 0, y - lb * .6); g.addColorStop(0, `rgba(${tint},${.5 * S.light})`); g.addColorStop(1, `rgba(${tint},0)`); c.fillStyle = g; c.fillRect(-u, y - lb, u * 2, lb + u * .2); }
   c.lineWidth = Math.max(.5, u * .03); const hoops = k === 'solid' ? 2 : k === 'methalox' ? 3 : 6;
   for (let i = 1; i <= hoops; i++) { const q = .2 + .78 * i / hoops, w = bellHalf(q) * u; c.strokeStyle = 'rgba(16,17,22,.42)'; c.beginPath(); c.ellipse(0, y - lb * (1 - q), w, w * TILT, 0, 0, Math.PI); c.stroke(); }
   if (k !== 'solid') { c.strokeStyle = 'rgba(20,16,20,.22)'; c.lineWidth = Math.max(.4, u * .018); for (let i = -7; i <= 7; i++) { c.beginPath(); for (let q = 0; q <= 1.01; q += .1) c.lineTo(Math.sin(i * .2) * bellHalf(q) * u, y - lb * (1 - q)); c.stroke(); } }
@@ -373,6 +391,7 @@ function drawStage(L, dim) {
 function drawSmoke(front) {
   for (const q of S.smoke) {
     if (q.front !== front) continue; const k = q.age / q.life;
+    if (q.kind === 'slag') { c.fillStyle = `rgba(255,${Math.round(lerp(210, 60, k))},${Math.round(lerp(130, 20, k))},${(1 - k) ** .5})`; c.beginPath(); c.arc(q.x, q.y, Math.max(.8, q.r), 0, 7); c.fill(); continue; }
     if (q.kind === 'spark') { c.strokeStyle = `rgba(255,${Math.round(lerp(244, 130, k))},${Math.round(lerp(200, 40, k))},${(1 - k) ** .6})`; c.lineWidth = Math.max(.7, q.r); c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(q.x - q.vx * .022, q.y - q.vy * .022); c.stroke(); continue; }
     const r = q.r * (1 + q.grow * k), fire = q.kind === 'fire', o = clamp(q.a * Math.min(1, k * 7) * (1 - k) ** (fire ? .8 : 1.1), 0, 1);
     c.save(); c.translate(q.x, q.y); c.rotate(q.rot); c.globalAlpha = o;
@@ -410,13 +429,14 @@ const TALK = {
   landing: ['The landing engine: its two fuels ignite when they touch, so it can restart as often as you like.', 'No spark needed: a rust-red puff, and it is at full power.', 'Off at once, with a last rust-red puff. Press again to restart.'],
   nuclear: ['Nuclear: a reactor heats hydrogen. Very efficient, slow to start.', 'The reactor heats up first. Thrust follows a few seconds later.', 'The reactor is still hot, so pulses of cooling gas keep coming.'],
   ion: ['Ion: a tiny push that lasts for months. It only works where there is almost no air.', 'The dot in the middle lights first, then the ring, then the beam.', 'Off.'],
+  hydrospace: ['Hydrolox space engine: the most efficient of the chemical engines, with a huge bell.', 'Cold hydrogen drifts out first, then a small spark lights it.', 'Off, with a last breath of cold hydrogen.'],
   aerospike: ['Aerospike: no bell. The air itself holds the flame against the spike.', 'Smoke first, then a flame below the spike that snaps up onto it.', 'The flame lets go of the spike.'],
 };
 function readout() {
-  const k = S.kind, b = $('engine'), stuck = k === 'solid' && S.on, high = thinness() > .8, warm = { methalox: 1.8, solid: 1.2, landing: .8, nuclear: 4.4, ion: 2.1, aerospike: 2.1 }[k];
+  const k = S.kind, b = $('engine'), stuck = k === 'solid' && S.on, high = thinness() > .8, warm = { methalox: 1.8, solid: 1.2, landing: .8, nuclear: 4.4, ion: 2.1, aerospike: 2.1, hydrospace: 1.35 }[k];
   b.textContent = stuck ? 'Cannot be stopped' : k === 'solid' && S.spent ? 'Fit a new booster' : S.on ? 'Stop engine' : 'Start engine'; b.setAttribute('aria-pressed', S.on); b.setAttribute('aria-disabled', stuck);
-  let text = S.say && S.t < S.sayTill ? S.say : !S.on ? (S.tOff < 9 && (S.jet0 || S.spent) ? TALK[k][2] : TALK[k][0]) : S.tOn < warm ? TALK[k][1]
-    : k === 'solid' ? (S.tOn > 13 ? 'Running out: the push fades away unevenly.' : high ? 'With little air the bright plume spreads wide, still trailing smoke.' : 'Burning metal powder makes the flame golden and the smoke thick.')
+  let text = S.say && S.t < S.sayTill ? S.say : !S.on ? (S.tOff < 9 && (S.jet0 || S.spent) ? (k === 'solid' && air() < .1 ? 'Burnt out. The nozzle is still glowing hot.' : TALK[k][2]) : TALK[k][0]) : S.tOn < warm ? TALK[k][1]
+    : k === 'solid' ? (S.tOn > 13 ? (air() < .1 ? 'Running out. No air, so no fireballs: it fades and drops slow, glowing slag.' : 'Running out: the push fades unevenly and the last fuel burns in the air.') : high ? 'With little air the bright plume spreads wide, still trailing smoke.' : 'Burning metal powder makes the flame golden and the smoke thick.')
     : k === 'ion' ? (vacuumOk() < .5 ? 'Too much air here. Climb above about 20 km.' : 'A glowing ring, and a soft blue beam that fades into space.')
     : k === 'aerospike' ? (high ? 'Less air, so the flame eases outwards by itself. A bell cannot do that.' : 'The air presses the flame onto the spike, at any height.')
     : k === 'nuclear' && squeezed() > .1 ? 'Down here the hot hydrogen burns in the air, so the edges turn orange.' : squeezed() > .1 ? 'Built for space: down here the air squeezes the flame off the wall, so it wobbles and loses push.'
