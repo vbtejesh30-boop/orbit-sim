@@ -72,6 +72,7 @@ and drop on a phone screen is the thing most likely to sink this project.
 it uses, and its position along that parent's surface. Mirror symmetry
 (left/right) only. Store the surface position from day one even before free
 placement exists, so freer placement later is additive rather than a migration.
+The exploded view ("Hangar" in section 15) reads the same tree.
 
 **Validity: warn, do not block.** Only a physically impossible design is
 rejected, meaning a part attached to nothing. Everything else gets a dismissible
@@ -698,6 +699,24 @@ At equal propellant the aerospike always wins. The test suite should check that 
 **Tank sizes.** Tank propellant should come from volume times density (kg/m3:
 kerolox 1024, methalox 833, hydrolox 361, hypergolic 1173, solid 1750). That is
 what makes hydrolox bulky, and so a real trade-off.
+
+### Hangar: rockets inspired by real ones
+
+After slice 4, once the full engine list exists. Sandbox only, unlocked as
+rewards, so they never replace designing for a mission.
+
+- **Lookalikes, not replicas.** Our own names and no logos, with "Inspired by the
+  Saturn V" on the info card. Layout, fuels and stage proportions are kept; sizes
+  shrink to the 1:10 world, and the card shows the real figures.
+- **First three:** Saturn V (three stages, hydrolox above kerolox), Falcon Heavy
+  (dropping side boosters), GSLV (solid, hypergolic and hydrolox in one rocket).
+  Then Starship and SLS. The Space Shuttle is last or never: lopsided thrust
+  needs work nothing else in v1 needs.
+- **Exploded view.** Slides each part away from the one it is attached to, so it
+  works on the player's own rockets too and can ship soon after the builder. Tap
+  a part for its name, job and share of the mass.
+- **Slice 2 builds none of this.** It only has to store each part's parent and attach
+  node, as section 3 already says, because the exploded view reads that tree.
 
 ---
 
