@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Sim: launch</title>
+<!--
+  Reference for the launch: ignition, clamps, ice, steam and the pad afterwards.
+  NOT part of the game. See DESIGN.md section 10.
+
+  Order and timing follow real-time Apollo 11 pad footage. The fireball, smoke and steam are a
+  film: a 3D gas simulation of this pad, made once by tools/launch-film and played back here in
+  two layers, behind the rocket and in front of it. The rocket's climb is a stand-in: in the game,
+  thrust, weight and height come from the simulation.
+-->
+<style>
+  body { margin: 0; padding: 12px; background: #0d1017; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+  main { max-width: 820px; margin: auto; }
+  canvas { width: 100%; aspect-ratio: 1/1; max-height: 72vh; display: block; border-radius: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  button { min-height: 44px; min-width: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1b212d; border: 1px solid #3a4356; border-radius: 8px; }
+  button[aria-pressed=true] { background: #2d4a7a; }
+  input[type=range] { flex: 1; min-width: 150px; min-height: 44px; }
+  output { min-width: 52px; }
+  #nofilm { margin: 8px 0 0; padding: 10px 12px; background: #4a2a1c; border-radius: 8px; }
+  #msg { min-height: 1.5em; margin: 12px 0 0; }
+  small { color: #a3acbd; }
+</style>
+<main>
+  <canvas id="view" role="img" aria-label="A rocket on its launch pad"></canvas>
+  <p id="msg" aria-live="polite"></p>
+  <p id="nofilm" role="alert" hidden></p>
+  <div class="row">
+    <button id="engine" aria-pressed="false">Launch</button>
+    <button id="reset">Back to the pad</button>
+    <button id="close" aria-pressed="false">Pad camera</button>
+    <button id="slow" aria-pressed="false">Slow motion</button>
+  </div>
+  <p><small>Keys: Space launch, or shut down while the clamps still hold. R back to the pad, C pad camera, M slow motion.<br><span id="speed"></span></small></p>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const canvas = $('view'), c = canvas.getContext('2d');
+let W = 0, H = 0;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const ramp = (t, a, b) => smooth((t - a) / (b - a));
+const bump = (t, at, w) => Math.exp(-(((t - at) / w) ** 2));
+const lerp = (a, b, k) => a + (b - a) * k;
+const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const sheet = (w, h) => { const s = document.createElement('canvas'); s.width = w; s.height = h; return s; };
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lattice = Float32Array.from({ length: 4096 }, () => Math.random());
+function noise(x, y = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = smooth(x - xi), v = smooth(y - yi);
+  const at = (a, b) => lattice[((a * 73) ^ (b * 179)) & 4095];
+  return lerp(lerp(at(xi, yi), at(xi + 1, yi), u), lerp(at(xi, yi + 1), at(xi + 1, yi + 1), u), v);
+}
+const fbm = (x, y) => .5 * noise(x, y) + .27 * noise(x * 2.1, y * 2.1) + .15 * noise(x * 4.3, y * 4.3) + .08 * noise(x * 8.7, y * 8.7);
+
+// -------------------------------------------------------------------- textures
+/** Billowing puffs with real structure in them, not soft round dots. */
+
+// ----------------------------------------------------------------------- scene
+// Units are roughly metres: x right, y up, the ground at 0.
+const DECK = 11, HOLE = 7.5, REST = 13.6, LONG = 92, HALF = 5, U = 1.5;
+const ENGINES = [{ x: 0, z: 0, wave: 0 }, ...[45, 135, 225, 315].map((a, i) => ({ x: 3.95 * Math.cos(a * Math.PI / 180), z: 3.95 * Math.sin(a * Math.PI / 180), wave: 1 + i % 2 }))].sort((a, b) => a.z - b.z);
+const TIME = { steady: 3, release: 5.9, water: 42 / 24 };      // seconds after ignition, from the footage
+const S = { state: 'idle', t: 0, go: 0, off: 99, jet0: 0, y: 0, v: 0, light: 0, ice: [], wet: 0, scorch: 0, cut: 0, smog: 0 };
+const running = (e) => S.state === 'idle' ? 0 : S.state === 'stopped' ? S.jet0 * (1 - ramp(S.off, .05, .6)) : ramp(S.go - e.wave * .28, .5, TIME.steady - .4);
+const power = () => ENGINES.reduce((t, e) => t + running(e), 0) / ENGINES.length;
+const rim = () => REST + S.y, freed = () => S.state === 'lit' && S.go > TIME.release;
+/** 1 while the flame is at the pad, falling to 0 as the rocket climbs away. */
+const atPad = () => power() * Math.exp(-S.y / 55);
+
+/** Seamless rolling noise, 256 by 256, average about a half. */
+const ROLL = (() => {
+  const out = new Float32Array(65536); let amp = .5;
+  for (const cells of [8, 16, 32, 64]) {
+    const g = Float32Array.from({ length: cells * cells }, () => Math.random()), q = 256 / cells;
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+      const a = Math.floor(x / q), b = Math.floor(y / q), a1 = (a + 1) % cells, b1 = (b + 1) % cells, k = smooth(x / q - a), l = smooth(y / q - b);
+      out[y * 256 + x] += amp * lerp(lerp(g[b * cells + a], g[b * cells + a1], k), lerp(g[b1 * cells + a], g[b1 * cells + a1], k), l);
+    }
+    amp /= 2;
+  }
+  return out;
+})();
+const roll = (x, y) => ROLL[((y & 255) << 8) | (x & 255)];
+function shade(stops, v, i) { let a = stops[0], b = a; for (const q of stops) { b = q; if (q[0] >= v) break; a = q; } const k = b === a ? 0 : clamp((v - a[0]) / (b[0] - a[0]), 0, 1); return a[i] + (b[i] - a[i]) * k; }
+
+const rollSoft = (x, y) => { const a = Math.floor(x), b = Math.floor(y), k = x - a, l = y - b; return lerp(lerp(roll(a, b), roll(a + 1, b), k), lerp(roll(a, b + 1), roll(a + 1, b + 1), k), l); };
+
+// x, y: nozzle. a: angle. v: speed. fat: thickness. The same list is in launch-film/rend.c, which films the water.
+const JETS = [
+  { x: -21.6, y: DECK + 1.5, a: 51, v: 12.6, fat: .72, front: true, n: 62 }, { x: -11.6, y: DECK + 1.3, a: 118, v: 9.4, fat: .5, front: false, n: 40 }, { x: -13, y: DECK + 1.2, a: 60, v: 8.4, fat: .5, front: true, n: 38 },
+  { x: 18.2, y: DECK + 1.5, a: 130, v: 11.8, fat: .72, front: true, n: 62 }, { x: 11.4, y: DECK + 1.3, a: 60, v: 9.4, fat: .5, front: false, n: 40 }, { x: 12.8, y: DECK + 1.2, a: 119, v: 8.2, fat: .5, front: true, n: 38 },
+  { x: -51, y: 1.8, a: 50, v: 17.4, fat: 1.25, front: true, n: 96 }, { x: -45, y: 1.6, a: 63, v: 16.8, fat: 1.1, front: false, n: 90 }, { x: -37, y: 1.4, a: 41, v: 13.4, fat: .95, front: true, n: 70 },
+  { x: 62, y: 1.8, a: 130, v: 17.4, fat: 1.25, front: true, n: 96 }, { x: 56, y: 1.6, a: 117, v: 16.8, fat: 1.1, front: false, n: 90 }, { x: 48, y: 1.4, a: 139, v: 13.4, fat: .95, front: true, n: 70 },
+];
+for (const j of JETS) j.floor = j.y > DECK ? DECK : 0;
+
+// --------------------------------------------------------------------- the film
+// Each film frame holds four pictures. Left: the light the gas sends to the camera. Right: how
+// much of the background still shows through. Top: gas in front of the rocket. Bottom: behind it.
+// "multiply" with the right one and then "lighter" with the left one is exact, and needs no pixel loop.
+const grid = (n) => new Float32Array(n);
+const FILMS = { wide: { x: -120, y: 0, w: 240, h: 128, ...@@WIDE@@ }, near: { x: -46, y: 0, w: 100, h: 50, ...@@NEAR@@ } }, FIRELIGHT = [@@LIGHT@@], FILM_FPS = 24;
+// The page decodes the film itself (WebCodecs). A <video> element would be simpler, but a chat preview or
+// a strict website may forbid embedded video, and then the smoke silently never appears. <video> is the
+// second choice, for older browsers. If both fail, the page says so.
+for (const f of Object.values(FILMS)) {
+  const raw = (b64) => { const bin = atob(b64), out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; };
+  f.bytes = raw(f.data); f.data = ''; f.setup = raw(f.setup); f.at = []; let p = f.start; for (const n of f.sizes) { f.at.push(p); p += n; }
+  f.pic = sheet(f.pw, f.ph); f.pg = f.pic.getContext('2d'); f.got = -1; f.waiting = []; f.fed = 0; f.how = ''; f.why = ''; f.shown = 0;
+  if (typeof VideoDecoder === 'function') openDecoder(f); else { f.why = 'no WebCodecs'; openVideo(f); }
+}
+function openDecoder(f) {
+  try {
+    f.dec = new VideoDecoder({ output: (frame) => { f.waiting.push(frame); f.shown++; }, error: (e) => { f.why = 'decoder: ' + e.message; openVideo(f); } });
+    f.conf = { codec: f.codec, codedWidth: f.pw, codedHeight: f.ph, description: f.setup }; f.dec.configure(f.conf); f.how = 'decoder';
+  } catch (e) { f.why = 'decoder: ' + e.message; openVideo(f); }
+}
+function openVideo(f) {
+  if (f.how === 'video' || f.how === 'none') return; f.how = 'video'; for (const q of f.waiting) q.close(); f.waiting = []; f.got = -1;
+  const v = f.video = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.onerror = () => { f.how = 'none'; f.why += ', video: blocked here'; };
+  v.src = URL.createObjectURL(new Blob([f.bytes], { type: 'video/mp4' }));
+}
+/** Seconds into the film, or -1 when there is nothing to show. */
+const filmTime = () => S.state === 'lit' ? S.go + TIME.water : S.state === 'stopped' && S.off < 2.2 ? TIME.water + (S.cut > .3 ? S.cut + S.off : Math.min(S.cut + S.off, .15)) : -1;
+const firelight = () => { const t = filmTime(); if (t < 0) return 0; const i = clamp(t * FILM_FPS, 0, FIRELIGHT.length - 1.01), a = i | 0; return lerp(FIRELIGHT[a], FIRELIGHT[a + 1], i - a) * (S.state === 'stopped' ? 1 - ramp(S.off, 0, .8) : 1); };
+let film = FILMS.wide;
+/** The light half gets a little extra here, once per film picture, instead of an extra pass on every screen refresh. */
+function copyPicture(f, src) { const g = f.pg; g.globalCompositeOperation = 'copy'; g.drawImage(src, 0, 0, f.pw, f.ph); g.globalCompositeOperation = 'color-dodge'; if (f === FILMS.wide) { g.fillStyle = 'rgb(31,31,31)'; g.fillRect(0, 0, f.pw / 2, f.ph); } g.fillStyle = 'rgb(7,7,7)'; g.fillRect(f.pw / 2, 0, f.pw / 2, f.ph); }     // the second one makes empty sky exactly clear
+/** Decodes up to picture `want` and keeps that picture ready in f.pic. */
+function reach(f, want) {
+  const n = f.sizes.length;
+  let key = 0; for (const k of f.keys) if (f.show[k] <= want) key = k;
+  if (f.got > want || (f.fed < n && f.show[f.fed] < want - 8 && key > f.fed)) {       // rewound, or fallen behind: go on from the nearest full picture
+    f.dec.reset(); f.dec.configure(f.conf); for (const q of f.waiting) q.close(); f.waiting = []; f.done = false; if (f.got > want) f.got = -1; f.fed = key;
+  }
+  const ahead = f.waiting.length ? 5 : 20;
+  while (f.fed < n && f.show[f.fed] <= want + ahead && f.dec.decodeQueueSize < 12) { const i = f.fed++; f.dec.decode(new EncodedVideoChunk({ type: f.keys.includes(i) ? 'key' : 'delta', timestamp: Math.round(f.show[i] * 1e6 / FILM_FPS), data: f.bytes.subarray(f.at[i], f.at[i] + f.sizes[i]) })); }
+  if (f.fed >= n && !f.done) { f.done = true; f.dec.flush().catch(() => {}); }
+  let pick = null; while (f.waiting.length && Math.round(f.waiting[0].timestamp * FILM_FPS / 1e6) <= want) { if (pick) pick.close(); pick = f.waiting.shift(); }
+  if (pick) { f.got = Math.round(pick.timestamp * FILM_FPS / 1e6); copyPicture(f, pick); pick.close(); }
+}
+/** Brings the film to the game clock, whatever its speed. */
+function syncFilm(rate) {
+  const t = filmTime(), last = FIRELIGHT.length - 1, want = clamp(Math.floor(t * FILM_FPS), 0, last);
+  for (const f of Object.values(FILMS)) {
+    if (f.how === 'decoder') { if (f === film || (t < 0 && f.got !== 0)) try { reach(f, want); } catch (e) { f.why = 'decoder: ' + e.message; openVideo(f); } continue; }
+    if (f.how !== 'video') continue; const v = f.video;
+    if (f !== film || t < 0 || want >= last) { if (!v.paused) v.pause(); if (t < 0 && v.currentTime > 0 && !v.seeking) v.currentTime = 0; }
+    else { const off = v.currentTime - t; if (Math.abs(off) > .2 && !v.seeking) v.currentTime = t; v.playbackRate = rate * (1 - clamp(off, -.15, .15)); if (v.paused) v.play().catch(() => {}); }
+    if (v.readyState > 1 && t >= 0) { copyPicture(f, v); f.got = Math.round(v.currentTime * FILM_FPS); }
+  }
+}
+const filmReport = () => Object.entries(FILMS).map(([n, f]) => `${n}: ${f.how}, picture ${f.got}, decoded ${f.shown}${f.why ? ', ' + f.why : ''}`).join(' | ');
+function drawFilm(v, front) {
+  const t = filmTime(), a = t < 0 ? 0 : (1 - ramp(t, 20, 23.7)) * (S.state === 'stopped' ? 1 - ramp(S.off, .1, 2) : 1); if (a <= .002) return;
+  // Just after a camera change the new film needs a moment: until then the other one stands in.
+  // On a slow machine the smoke may run a little late. Late smoke is better than none.
+  const want = Math.min(t * FILM_FPS, FIRELIGHT.length - 1), lag = (q) => q.got < 0 ? 1e9 : Math.abs(q.got - want), other = film === FILMS.wide ? FILMS.near : FILMS.wide, f = lag(film) < 14 || lag(film) <= lag(other) ? film : other; if (lag(f) > 72) return;
+  const w = f.pw / 2, h = f.ph / 2, e = 2, sy = front ? 0 : h, b = f.box[clamp(f.got, 0, f.box.length - 1)], o = front ? 0 : 4; if (b[o + 2] <= b[o]) return;
+  const x0 = Math.max(e, b[o] / 32 * w), y0 = Math.max(e, b[o + 1] / 32 * h), x1 = Math.min(w - e, b[o + 2] / 32 * w), y1 = Math.min(h - e, b[o + 3] / 32 * h), box = [v.X(f.x + x0 / w * f.w), v.Y(f.y + f.h - y0 / h * f.h), (x1 - x0) / w * f.w * v.k, (y1 - y0) / h * f.h * v.k];
+  c.globalAlpha = a; c.globalCompositeOperation = 'multiply'; c.drawImage(f.pic, w + x0, sy + y0, x1 - x0, y1 - y0, ...box); c.globalCompositeOperation = 'lighter'; c.drawImage(f.pic, x0, sy + y0, x1 - x0, y1 - y0, ...box); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+}
+// Haze after the launch: pieces of the filmed smoke, sooty, low and slow, blown through the pad.
+const HAZES = [], hazeData = [@@HAZE@@];
+for (const [i, b64] of hazeData.entries()) { const bin = atob(b64), b = new Uint8Array(bin.length); for (let k = 0; k < b.length; k++) b[k] = bin.charCodeAt(k); createImageBitmap(new Blob([b], { type: 'image/webp' })).then((m) => { HAZES[i] = m; }).catch(() => {}); }
+// [picture, x, foot, width, height, drift, strength]. The first four pass behind the pad, the others in front.
+const BANKS = [[0, -62, 0, 112, 50, 1.0, .85], [3, 34, 0, 104, 44, 1.3, .8], [4, -4, 0, 118, 60, .7, .6], [1, 92, 0, 110, 46, 1.1, .8], [5, -34, -2, 104, 25, 1.9, .72], [2, 46, -2, 112, 22, 1.6, .75], [1, 4, -2, 120, 17, 2.4, .7], [4, -96, -2, 108, 27, 2.1, .75]];
+/** 0 before the launch, 1 while the haze hangs over the pad, then slowly clearing. */
+const smog = () => S.smog <= 0 ? 0 : ramp(S.go, 9.5, 18.5) * (1 - .55 * ramp(S.go, 32, 75)) * (1 - ramp(S.go, 80, 150));
+const MIX = [0, 1].map(() => sheet(8, 8));     // haze is soft: a third of the sharpness is plenty
+function drawSmog(v, front) {
+  const k = smog(); if (k < .01 || v.Y(62) > H) return; const t = S.go - 10, mix = MIX[front ? 1 : 0], m = mix.getContext('2d'), z = 1 / 3, mw = Math.ceil(W * z), mh = Math.ceil(H * z); if (mix.width !== mw || mix.height !== mh) { mix.width = mw; mix.height = mh; } m.setTransform(1, 0, 0, 1, 0, 0); m.globalAlpha = 1; m.clearRect(0, 0, mw, mh); m.setTransform(z, 0, 0, z, 0, 0); m.imageSmoothingQuality = 'low';
+  BANKS.forEach(([n, x, foot, w, h, drift, a], i) => { if ((i > 3) !== front || !HAZES[n]) return; const at = ((x + drift * t + 130) % 260 + 260) % 260 - 130, rise = 1 + .10 * Math.sin(t * .11 + i * 2), al = k * a * smooth((126 - Math.abs(at)) / 38); if (al < .01) return; m.globalAlpha = al; m.drawImage(HAZES[n], v.X(at - w / 2), v.Y(foot + h * rise), w * v.k, h * rise * v.k); });
+  m.globalAlpha = 1;
+  // Less daylight gets down to the pad.
+  if (front) { const g = m.createLinearGradient(0, v.Y(-6), 0, v.Y(74)); g.addColorStop(0, `rgba(58,47,38,${.46 * k})`); g.addColorStop(.45, `rgba(84,70,57,${.30 * k})`); g.addColorStop(1, 'rgba(100,86,72,0)'); m.fillStyle = g; m.fillRect(-20, v.Y(74), W + 40, H + 40 - v.Y(74)); }
+  const top = clamp(v.Y(76), 0, H); c.drawImage(mix, 0, top * z, mw, mh - top * z, 0, top, W, (mh - top * z) / z);
+}
+// Cold air sliding off the freezing tanks: thin, faint, never lumpy.
+const VAPOUR = [0, 1, 2].map((n) => { const s = sheet(96, 96), g = s.getContext('2d'), d = g.createImageData(96, 96); for (let y = 0; y < 96; y++) for (let x = 0; x < 96; x++) { const u = x / 48 - 1, v = y / 48 - 1, q = Math.max(0, 1 - u * u - v * v), m = rollSoft(x * .33 + n * 70, y * .16 + 9) * .6 + rollSoft(x * .9 + 40, y * .4 + n * 50) * .4, o = (y * 96 + x) * 4; d.data[o] = 236; d.data[o + 1] = 241; d.data[o + 2] = 247; d.data[o + 3] = 255 * q * q * smooth((m - .3) * 2.6); } g.putImageData(d, 0, 0); return s; });
+let vapour = [];
+function step(dt) {
+  S.t += dt; if (S.state === 'lit') S.go += dt; if (S.state === 'stopped') S.off += dt;
+  if (freed()) { S.v += (1.7 + .24 * (S.go - TIME.release)) * dt; S.y += S.v * dt; }
+  const t = S.go, over = clamp((rim() - DECK - 3) / 12, 0, 1);
+  S.wet = clamp(S.wet + (S.state === 'lit' && t > 4 ? .5 : -.035) * dt, 0, 1); if (S.state === 'lit') { S.scorch = Math.max(S.scorch, .4 * ramp(t, .9, 3), Math.min(1, atPad() * over * 1.35)); S.smog += dt; }
+  if (S.y < 60) for (let n = 15 * dt + rnd(); n >= 1; n--) { const e = rnd() < .5 ? -1 : 1, low = rnd() < .6; vapour.push({ x: e * rnd(2, HALF + .3), y: rnd(low ? 24 : 48, low ? 35 : 72), vx: e * rnd(.1, .6) + .5, vy: rnd(-3.4, -1.4), r: rnd(1.6, 3), age: 0, life: rnd(2.2, 4), n: Math.floor(rnd(3)), a: rnd(.16, .34) }); }
+  for (const q of vapour) { q.age += dt; q.x += q.vx * dt; q.y += (q.vy - Math.min(S.v, 14) * .8) * dt; } vapour = vapour.filter((q) => q.age < q.life);
+  const rate = S.state === 'lit' && S.y < 45 ? 170 * ramp(t, 3.3, 4.4) * (1 - ramp(t, 8, 10)) : 0;
+  for (let n = rate * dt + rnd(); n >= 1; n--) { const e = rnd() < .5 ? -1 : 1; S.ice.push({ x: e * rnd(HALF * .3, HALF + .5), y: rim() + rnd(22, 78), vx: e * rnd(0, 3.4), vy: rnd(-9, 0), r: rnd(.05, .2) * (rnd() < .1 ? 2 : 1), rot: rnd(7), spin: rnd(-9, 9) }); }
+  for (const q of S.ice) { q.vy -= 9.8 * dt; q.vx *= 1 - .2 * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.rot += q.spin * dt; } S.ice = S.ice.filter((q) => q.y > (Math.abs(q.x) < 23 ? DECK : 0));
+  S.light += (Math.max(power(), Math.min(1, firelight())) - S.light) * Math.min(1, dt * 6);
+}
+function drawVapour(v, fire) { for (const q of vapour) { const k = q.age / q.life, r = q.r * (1 + 1.5 * k) * v.k; c.globalAlpha = q.a * smooth(k * 5) * (1 - k) * 1.3; c.drawImage(VAPOUR[q.n], v.X(q.x) - r * .75, v.Y(rim() + q.y) - r * 1.5, r * 1.5, r * 3); } c.globalAlpha = 1; }
+
+// ------------------------------------------------------------------- the flame
+// Same method as effects-clusters.html: five plumes added up as heat and thickness.
+const SPAN = 44; let BW = 320, BH = 0, top0 = 0, hot, thick, image;
+const flame = sheet(BW, 8), fx = flame.getContext('2d');
+const HOT = [[0, 58, 20, 8], [.18, 158, 54, 14], [.42, 250, 122, 34], [.8, 255, 194, 88], [1.4, 255, 243, 206], [2.4, 255, 254, 249]], PAINT = new Float32Array(768);
+for (let i = 0; i < 256; i++) for (let j = 0; j < 3; j++) PAINT[i * 3 + j] = shade(HOT, i / 100, j + 1);
+/** Paints the flame rows from top0 to the returned one: what the camera cannot see is not worked out. */
+function burn(v) {
+  const sharp = v.near ? 320 : 208; if (sharp !== BW) { BW = sharp; flame.width = BW; image = null; }
+  const q = BW / SPAN, deep = Math.min(rim() + 1, 105), full = Math.max(8, Math.ceil(deep * q)), u = U * q, seen = (row) => (rim() - row) * q; top0 = clamp(Math.floor(seen(v.y + v.tall / 2 + 2)), 0, full); const h = clamp(Math.ceil(seen(v.y - v.tall / 2 - 2)), top0, full);
+  if (!image) { BH = Math.ceil(106 * q) + 2;     // full size once: growing it as the rocket climbs causes stalls
+    flame.height = BH; hot = new Float32Array(BW * BH); thick = new Float32Array(BW * BH); image = fx.createImageData(BW, BH); }
+  if (h - top0 < 2) return 0; hot.fill(0, top0 * BW, (h + 2) * BW); thick.fill(0, top0 * BW, (h + 2) * BW); const live = ENGINES.map((e) => ({ e, j: running(e) })).filter((v) => v.j > .02); if (!live.length) return 0;
+  const grain = 11 / u, scroll = S.t * 185;
+  for (let y = top0; y < h; y++) {
+    const d = y / u, amp = u * Math.min(1.8, .06 + .11 * d), yy = y * grain - scroll, y2 = y * grain * .33 - scroll * .4, y3 = y * grain * 2.3 - scroll * 1.7;
+    for (const { e, j } of live) {
+      const w = (1 + .3 * (d / 24) + .42 * smooth(d / 9) + .03 * Math.max(0, d - 9)) * u, mid = BW / 2 + e.x * q, lit = smooth((d - 1.6 * (.6 + .4 * noise(S.t * 7 + e.x, e.z))) / 2.8), K = j * smooth((63 - d) / 31), a = Math.max(0, Math.floor(mid - w * 1.1 - amp)), b = Math.min(BW - 1, Math.ceil(mid + w * 1.1 + amp));
+      for (let x = a; x <= b; x++) {
+        const n1 = rollSoft(x * grain, yy), n2 = rollSoft(x * grain * .33 + 90, y2), n3 = rollSoft(x * grain * 2.3, y3), s = (x - mid + ((n1 - .47) + 1.3 * (n2 - .47) + .4 * (n3 - .47)) * amp * 1.5) / w, m = 1 - s * s; if (m <= 0) continue;
+        const tip = Math.max(0, lit - (1 - lit) * s * s * 1.8), mott = Math.max(.45, 1 + 1.3 * (n1 - .47) + (1 + .9 * smooth(d / 10)) * (n2 - .47) + .7 * (n3 - .47)), o = y * BW + x; hot[o] += K * (.12 + 1.02 * tip) * m * mott * (1 + 1.1 * m * m); thick[o] += K * (.7 + 1.3 * tip) * m;
+      }
+    }
+  }
+  const px = image.data; px.fill(0, top0 * BW * 4, (h + 2) * BW * 4);
+  for (let i = top0 * BW; i < h * BW; i++) { const t = thick[i]; if (t < .004) continue; const v = Math.min(255, hot[i] / t * 118) | 0, j = i * 4; px[j] = PAINT[v * 3]; px[j + 1] = PAINT[v * 3 + 1]; px[j + 2] = PAINT[v * 3 + 2]; px[j + 3] = 255 * (1 - Math.exp(-t * 1.6)); }
+  fx.putImageData(image, 0, 0, 0, top0, BW, Math.min(BH, h + 2) - top0); return h;
+}
+
+// ------------------------------------------------------------- the solid things
+// Painted once, pixel by pixel, twice: in daylight, and lit from below by the flame.
+const grime = (x, y) => fbm(x, y);
+/** Radius and surface of the rocket at height y above the nozzles. */
+const PARTS = [[2.6, 4, 5.5, 5, 'dark'], [4, 17, 5, 5, 'white'], [17, 21, 5, 5, 'ribbed'], [21, 35, 5, 5, 'frost'], [35, 38.5, 5, 5, 'darkrib'], [38.5, 45, 5, 5, 'white'], [45, 58, 5, 5, 'frost'], [58, 62.5, 5, 3.3, 'darkrib'], [62.5, 74, 3.3, 3.3, 'frost'], [74, 80, 3.3, 2, 'white'], [80, 83.6, 2, .5, 'steel'], [83.6, LONG, .26, .1, 'steel']];
+function makeRocket() {
+  const Q = 13, w = Math.ceil(18 * Q), h = Math.ceil((LONG + 1) * Q), day = sheet(w, h), fire = sheet(w, h), g1 = day.getContext('2d'), g2 = fire.getContext('2d'), a = g1.createImageData(w, h), b = g2.createImageData(w, h);
+  for (let j = 0; j < h; j++) {
+    const y = (h - j - .5) / Q, part = PARTS.find((p) => y >= p[0] && y < p[1]); if (!part) continue; const f = (y - part[0]) / (part[1] - part[0]), R = lerp(part[2], part[3], f), kind = part[4], up = (part[2] - part[3]) / (part[1] - part[0]);
+    for (let i = 0; i < w; i++) {
+      const x = (i + .5) / Q - 9, n = x / R; if (Math.abs(n) > 1.02) continue; const nz = Math.sqrt(Math.max(0, 1 - n * n)), th = Math.asin(clamp(n, -1, 1)), edge = clamp((R - Math.abs(x)) * Q + .5, 0, 1); if (!edge) continue;
+      const dirt = grime(th * 5 + 9, y * .22), streak = fbm(th * 26 + 3, y * .05 + 5), fine = fbm(th * 40, y * 3.1); let base = [.8, .8, .785], shine = .1;
+      if (kind === 'dark' || kind === 'darkrib') base = [.075, .077, .085]; if (kind === 'steel') { base = [.5, .5, .52]; shine = .35; } if (kind === 'ribbed') base = [.73, .73, .72];
+      let v = .8 + .22 * dirt - .2 * Math.max(0, streak - .5); if (kind === 'ribbed' || kind === 'darkrib') v *= .84 + .2 * Math.sin(th * 62);
+      if (kind === 'frost') { const fr = smooth((fbm(th * 6 + 31, y * .5 + 7) - .3) * 2.6 + .25 * Math.sin(f * Math.PI)); base = base.map((q, k) => lerp(q, [.9, .93, .96][k], fr)); v = lerp(v, .84 + .3 * fine, fr); }
+      if (kind === 'white') { const third = Math.floor((th / Math.PI + .5) * 4 + .5); if ((y > 4 && y < 17 && third % 2 === 0) || (y > 41 && y < 43.4)) base = [.08, .082, .09]; }
+      const seam = Math.abs(((y * .5) % 1) - .5) > .482 ? .8 : 1, ring = f < .012 || f > .988 ? .7 : 1, wire = Math.abs(th - .62) < .035 && y < 74 ? .62 : 1; v *= seam * ring * wire;
+      const l = Math.max(0, n * .56 + nz * .62 + up * .3), sp = Math.max(0, n * .32 + nz * .95) ** 40 * shine, sky = .34 + .1 * n, o = (j * w + i) * 4;
+      a.data[o] = 255 * Math.min(1, base[0] * v * (l * 1.02 + sky * .84) + sp); a.data[o + 1] = 255 * Math.min(1, base[1] * v * (l * .96 + sky * .95) + sp); a.data[o + 2] = 255 * Math.min(1, base[2] * v * (l * .84 + sky * 1.16) + sp); a.data[o + 3] = 255 * edge;
+      const near = Math.exp(-(y - 2) / 24), lit = near * (.42 + .5 * (1 - nz) + .3 * nz * near); b.data[o] = 255 * Math.min(1, (base[0] * v + .06) * lit * 1.35); b.data[o + 1] = 255 * Math.min(1, (base[1] * v + .05) * lit * .72); b.data[o + 2] = 255 * Math.min(1, (base[2] * v + .04) * lit * .28); b.data[o + 3] = 255 * edge;
+    }
+  }
+  g1.putImageData(a, 0, 0); g2.putImageData(b, 0, 0);
+  // Fins, swept and thin.
+  for (const e of [-1, 1]) { g1.save(); g1.globalCompositeOperation = 'destination-over'; g1.fillStyle = e < 0 ? '#5f646c' : '#a5a5a2'; g1.beginPath(); const X = (x) => (9 + x) * Q, Y = (y) => h - y * Q; g1.moveTo(X(e * 5), Y(11)); g1.lineTo(X(e * 8.2), Y(4.6)); g1.lineTo(X(e * 8.4), Y(2.6)); g1.lineTo(X(e * 5.4), Y(3)); g1.fill(); g1.restore(); }
+  return { day, fire, w: 18, h: LONG + 1 };
+}
+/** Copies a painting as it would look lit by the flame: orange, strongest near (x, y). */
+function fireLit(src, x, y, reach, gain) {
+  const d = sheet(src.width, src.height), g = d.getContext('2d'); g.drawImage(src, 0, 0); g.globalCompositeOperation = 'multiply'; g.fillStyle = 'rgb(255,150,66)'; g.fillRect(0, 0, d.width, d.height); g.globalCompositeOperation = 'lighter'; g.globalAlpha = gain; g.drawImage(d, 0, 0); g.globalAlpha = 1;
+  g.globalCompositeOperation = 'destination-in'; const r = g.createRadialGradient(x, y, 0, x, y, reach); for (let i = 0; i <= 8; i++) r.addColorStop(i / 8, `rgba(0,0,0,${(1 - i / 8) ** 1.7})`); g.fillStyle = r; g.fillRect(0, 0, d.width, d.height); g.globalCompositeOperation = 'destination-in'; g.drawImage(src, 0, 0); return d;
+}
+/** Roughens a painting so nothing is one flat colour. */
+function weather(g, w, h, amount, sx = 1, sy = 1) { const n = sheet(256, 256), m = n.getContext('2d'), d = m.createImageData(256, 256); for (let i = 0; i < 65536; i++) { const v = 128 + 255 * amount * (ROLL[i] - .47); d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; } m.putImageData(d, 0, 0); g.save(); g.globalCompositeOperation = 'overlay'; for (const z of [1, 2.7]) { const p = g.createPattern(n, 'repeat'); p.setTransform(new DOMMatrix().scale(sx * z, sy * z)); g.fillStyle = p; g.fillRect(0, 0, w, h); } g.restore(); }
+function clipTo(src, shape) { const g = src.getContext('2d'); g.globalCompositeOperation = 'destination-in'; g.drawImage(shape, 0, 0); g.globalCompositeOperation = 'source-over'; }
+
+const TQ = 9, TW = 26, TH = 134;      // tower painting: pixels per unit, width, height; its left edge is at x = 19
+function makeTower() {
+  const d = sheet(TW * TQ, TH * TQ), g = d.getContext('2d'), X = (x) => (x - 19) * TQ, Y = (y) => (TH - y + DECK) * TQ, beam = (x0, y0, x1, y1, w, col) => { g.strokeStyle = col; g.lineWidth = w * TQ; g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); };
+  const face = (x0, x1, main, brace, w) => { for (const x of [x0, x1]) beam(x, DECK, x, 122, w, main); for (let y = DECK, i = 0; y < 121; y += 9.25, i++) { beam(x0, y, x1, y, w * .8, main); beam(x0, y, (x0 + x1) / 2, y + 9.25, w * .42, brace); beam(x1, y, (x0 + x1) / 2, y + 9.25, w * .42, brace); } };
+  face(24.5, 35, '#5d5250', '#57504f', .42);
+  // Lift shaft, pipes and cable trays inside.
+  g.fillStyle = '#4b4847'; g.fillRect(X(29), Y(121), 3.1 * TQ, 110 * TQ); for (let y = DECK; y < 120; y += 3.08) { g.fillStyle = 'rgba(20,20,22,.4)'; g.fillRect(X(29), Y(y), 3.1 * TQ, 1.4); }
+  for (const [x, w, col] of [[26.4, .34, '#8d8b88'], [27, .2, '#6b5f58'], [27.5, .26, '#9a9894'], [33.2, .3, '#7d7b79'], [33.9, .18, '#a9a7a2']]) beam(x, DECK, x, 119, w, col);
+  face(22.5, 33.4, '#8a5447', '#7d5046', .55);
+  for (let y = DECK; y < 121; y += 9.25) { g.fillStyle = '#6c4a42'; g.fillRect(X(21.6), Y(y + .5), 13.6 * TQ, .5 * TQ); beam(21.6, y + 1.7, 35.2, y + 1.7, .1, '#a08d84'); for (let x = 21.6; x < 35.3; x += 1.36) beam(x, y + .4, x, y + 1.7, .07, '#a08d84'); for (let k = 0; k < 3; k++) if (rnd() < .7) { g.fillStyle = ['#77736f', '#5b5a5c', '#96918a'][k]; g.fillRect(X(rnd(22.5, 32)), Y(y + .5 + rnd(1.4, 2.8)), rnd(.8, 2.2) * TQ, rnd(1.4, 2.8) * TQ); } }
+  // Crane and mast on top.
+  g.fillStyle = '#7b4c41'; g.fillRect(X(25), Y(125), 6 * TQ, 3 * TQ); beam(28, 124, 19.5, 128.5, .5, '#80524a'); beam(28, 129, 19.5, 128.5, .16, '#6d5a55'); beam(28, 122, 28, 133, .4, '#80524a'); beam(28, 133, 28, 142, .14, '#8d8b88');
+  const shape = sheet(d.width, d.height); shape.getContext('2d').drawImage(d, 0, 0); weather(g, d.width, d.height, .55, .5, .8); clipTo(d, shape);
+  return { day: d, fire: fireLit(d, X(19), Y(DECK), 74 * TQ, .9), burnt: burn2(d, 19, TH + DECK, TQ, towerSoot) };
+}
+const PQ = 10, PX = -60, PW = 130, PH = 30;     // pad painting: pixels per unit, left edge, width, height
+function makePad() {
+  const d = sheet(PW * PQ, PH * PQ), g = d.getContext('2d'), X = (x) => (x - PX) * PQ, Y = (y) => (PH - 5 - y) * PQ, rect = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(X(x), Y(y + h), w * PQ, h * PQ); }, line = (x0, y0, x1, y1, w, col) => { g.strokeStyle = col; g.lineWidth = w * PQ; g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); };
+  // Flame deflector: scorched steel over concrete.
+  g.fillStyle = '#4a443f'; g.beginPath(); g.moveTo(X(-10), Y(-1)); g.quadraticCurveTo(X(-1.5), Y(.8), X(0), Y(6.4)); g.quadraticCurveTo(X(1.5), Y(.8), X(10), Y(-1)); g.fill();
+  // Pedestals under the platform, near ones brighter.
+  for (const x of [-18.5, 14, 27]) rect(x, 0, 1.6, DECK - 2, '#4d4c4b'); for (const x of [-22, -12.4, 10, 22.5, 31.5]) { const q = g.createLinearGradient(X(x), 0, X(x + 2.4), 0); q.addColorStop(0, '#6a6864'); q.addColorStop(.7, '#8f8c86'); q.addColorStop(1, '#5c5a57'); g.fillStyle = q; g.fillRect(X(x), Y(DECK - 2), 2.4 * PQ, (DECK - 2) * PQ); rect(x - .5, 0, 3.4, .8, '#7c7973'); }
+  // The platform: a deep steel box with ribs, pipes and rails.
+  const q = g.createLinearGradient(0, Y(DECK), 0, Y(DECK - 3.4)); q.addColorStop(0, '#9b9892'); q.addColorStop(.15, '#7f7c77'); q.addColorStop(1, '#4e4c4a'); g.fillStyle = q; g.fillRect(X(-23), Y(DECK), 58 * PQ, 3.4 * PQ);
+  for (let x = -23; x < 35; x += 2.05) line(x, DECK - .25, x, DECK - 3.4, .13, 'rgba(30,29,28,.55)'); line(-23, DECK - 1.1, 35, DECK - 1.1, .16, '#5f5b57'); line(-23, DECK - 2.4, 35, DECK - 2.4, .24, '#6d6a66'); rect(-23, DECK - .3, 58, .3, '#b0aca4');
+  for (const [a, b] of [[-23, -10.5], [19.5, 35]]) { line(a, DECK + 1.2, b, DECK + 1.2, .08, '#8f8b84'); line(a, DECK + .7, b, DECK + .7, .05, '#8f8b84'); for (let x = a; x <= b; x += 1.25) line(x, DECK, x, DECK + 1.2, .07, '#8f8b84'); }
+  for (let k = 0; k < 13; k++) { const x = rnd() < .5 ? rnd(-22, -13) : rnd(18, 33); rect(x, DECK, rnd(.7, 2), rnd(.6, 2.2), ['#6f6b66', '#87837b', '#5a5856', '#77604f'][k % 4]); }
+  // Tail service masts: heavy leaning boxes either side of the rocket.
+  for (const [x, t] of [[-16.5, 8], [13, 12]]) { const s = g.createLinearGradient(X(x), 0, X(x + 3.2), 0); s.addColorStop(0, '#77736c'); s.addColorStop(.6, '#a9a499'); s.addColorStop(1, '#6d6963'); g.fillStyle = s; g.fillRect(X(x), Y(DECK + t), 3.2 * PQ, t * PQ); rect(x - .4, DECK + t, 4, 2, '#8f897d'); line(x + .3, DECK, x + 2.9, DECK + t, .2, '#5b5751'); line(x + 2.9, DECK, x + .3, DECK + t, .2, '#5b5751'); }
+  // Water pipes: standpipes on the deck, big monitors and their feed pipes on the ground.
+  for (const j of JETS) { const dx = Math.cos(j.a * Math.PI / 180), dy = Math.sin(j.a * Math.PI / 180), t = j.fat * 1.5, big = j.floor === 0; if (big) { const e = Math.sign(j.x); line(j.x, .5, j.x + e * 12, .5, .75, j.front ? '#8d918f' : '#6b6e6d'); line(j.x, .72, j.x + e * 12, .72, .14, '#c3c7c5'); }
+    line(j.x - dx * .9, j.floor, j.x - dx * .9, j.y - dy * .9, t, j.front ? '#8e8a82' : '#68655f'); line(j.x - dx * .95, j.y - dy * .95, j.x, j.y, t * 1.15, j.front ? '#a29d93' : '#77736c'); line(j.x - dx * .16, j.y - dy * .16, j.x, j.y, t * 1.5, '#5c5953'); }
+  // Concrete hardstand.
+  rect(PX, -5, PW, 5, '#96928a'); for (let x = PX; x < PX + PW; x += 7.5) line(x, 0, x - 1.5, -5, .08, 'rgba(40,38,36,.6)'); rect(PX, -.18, PW, .18, '#b4b0a6'); { const e = g.createLinearGradient(X(PX), 0, X(PX + PW), 0); e.addColorStop(0, 'rgba(139,136,120,1)'); e.addColorStop(.1, 'rgba(139,136,120,0)'); e.addColorStop(.9, 'rgba(139,136,120,0)'); e.addColorStop(1, 'rgba(139,136,120,1)'); g.fillStyle = e; g.fillRect(0, Y(0), d.width, 5 * PQ); }
+  const shape = sheet(d.width, d.height); shape.getContext('2d').drawImage(d, 0, 0); weather(g, d.width, d.height, .34, .16, .11); g.globalCompositeOperation = 'multiply'; for (let k = 0; k < 60; k++) { const x = rnd(-23, 35), s = g.createLinearGradient(0, Y(DECK), 0, Y(DECK - 3.4)); s.addColorStop(0, `rgba(70,48,34,${rnd(.1, .45)})`); s.addColorStop(1, 'rgba(70,48,34,0)'); g.fillStyle = s; g.fillRect(X(x), Y(DECK), rnd(.1, .5) * PQ, 3.4 * PQ); } clipTo(d, shape);
+  return { day: d, fire: fireLit(d, X(0), Y(6), 44 * PQ, 1), burnt: burn2(d, PX, PH - 5, PQ, padSoot) };
+}
+/** The same painting after a launch: soot(x, y) says how black, from 0 to 1. Without it, brown shows through first. */
+function burn2(src, x0, yTop, Q, soot) {
+  const w = src.width, h = src.height, d = sheet(w, h), g = d.getContext('2d'); g.drawImage(src, 0, 0); const m = g.getImageData(0, 0, w, h), p = m.data;
+  for (let j = 0, o = 0; j < h; j++) { const y = yTop - j / Q; for (let i = 0; i < w; i++, o += 4) { if (!p[o + 3]) continue; const k = clamp(soot(x0 + i / Q, y), 0, .94); if (k < .01) continue; p[o] = p[o] * (1 - k) + 24 * k; p[o + 1] = p[o + 1] * (1 - k * 1.04) + 19 * k; p[o + 2] = p[o + 2] * (1 - k * 1.08) + 16 * k; } }
+  g.putImageData(m, 0, 0); return d;
+}
+const patchy = (x, y) => rollSoft(x * 1.3 + 30, y * 1.6 + 5) * .55 + rollSoft(x * 4.6 + 9, y * 3.6 + 40) * .45, runs = (x, y) => rollSoft(x * 7.5 + 70, y * .42 + 60);
+/** Blackest around the hole, in the trench and on the deflector; soot runs down the edges and fades outwards. */
+function padSoot(x, y) {
+  const far = Math.abs(x - 1), n = .45 + 1.15 * patchy(x, y); let k;
+  if (y > DECK) k = .95 * Math.exp(-((far / 21) ** 2)) * Math.exp(-(y - DECK) / 15) + .18 * Math.exp(-(y - DECK) / 10);
+  else if (y > DECK - 3.5) k = 1.0 * Math.exp(-((far / 25) ** 2)) * (.55 + .8 * runs(x, y)) + .22;
+  else if (y > 0) k = far < 10.5 && y < 7 ? .92 : .9 * Math.exp(-((far / 27) ** 2)) + .12;
+  else k = .92 * Math.exp(-((far / 40) ** 2)) * (1 + y * .06);
+  return k * n;
+}
+const towerSoot = (x, y) => .95 * Math.exp(-(y - DECK) / 30) * Math.exp(-(x - 19) / 17) * (.35 + 1.25 * patchy(x, y * .7));
+function makeSky() {
+  const w = 700, h = 700, d = sheet(w, h), g = d.getContext('2d'), m = g.createImageData(w, h);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const v = 1 - j / h, u = i / w, cl = smooth((fbm(u * 5 + 3, v * 17) * .65 + fbm(u * 13, v * 46) * .35 - .42) * 3.2) * smooth(v * 5) * (1 - v * .5), haze = (1 - v) ** 3.2, o = (j * w + i) * 4, n = rnd(-1.2, 1.2); m.data[o] = lerp(lerp(78, 206, haze), 250, cl * .62) + n; m.data[o + 1] = lerp(lerp(128, 219, haze), 250, cl * .58) + n; m.data[o + 2] = lerp(lerp(188, 228, haze), 251, cl * .5) + n; m.data[o + 3] = 255; }
+  g.putImageData(m, 0, 0); return d;
+}
+function makeLand() {   // scrub and lagoon under sea haze, flattening towards the horizon
+  const w = 1400, h = 96, d = sheet(w, h), g = d.getContext('2d'), m = g.createImageData(w, h);
+  for (let j = 0; j < h; j++) { const v = j / (h - 1), far = (1 - v) ** 1.6, z = 1 / (.05 + v); for (let i = 0; i < w; i++) {
+    const x = i / w - .5, a = fbm(x * 9 * z + 40, z * 5 + 3), b = fbm(x * 46 * z + 9, z * 22), wet = smooth((fbm(x * 3.2 * z + 80, z * 3.1 + 11) - .52) * 9) * smooth((v - .06) * 9) * (1 - smooth((v - .5) * 4)), trees = v < .13 ? smooth((fbm(x * 60, 2) * .10 + .035 - Math.abs(v - .10)) * 60) : 0, o = (j * w + i) * 4, k = .74 + .5 * a * .7 + .36 * (b - .4);
+    let r = 138 * k, gr = 136 * k, bl = 108 * k; r = lerp(r, 176, wet); gr = lerp(gr, 198, wet); bl = lerp(bl, 212, wet); r = lerp(r, 84, trees * .7); gr = lerp(gr, 98, trees * .7); bl = lerp(bl, 88, trees * .7);
+    const hz = Math.min(.9, .12 + .74 * far); m.data[o] = lerp(r, 201, hz); m.data[o + 1] = lerp(gr, 214, hz); m.data[o + 2] = lerp(bl, 222, hz); m.data[o + 3] = 255 * smooth(v * 26); } }
+  g.putImageData(m, 0, 0); return d;
+}
+const ART = { rocket: makeRocket(), tower: makeTower(), pad: makePad(), sky: makeSky(), land: makeLand() };
+// Film grain and dark corners, painted together for this window size. Three versions, shown in turn.
+let LENS = [], lensTurn = 0;
+function lens() {
+  const w = Math.round(W), h = Math.round(H); if (!LENS.length || LENS[0].width !== w || LENS[0].height !== h) LENS = [0, 1, 2].map(() => { const s = sheet(w, h), g = s.getContext('2d'), d = g.createImageData(w, h), p = d.data, r0 = Math.min(w, h) * .45, r1 = Math.hypot(w, h) * .56; for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) { const k = clamp((Math.hypot(x - w / 2, y - h / 2) - r0) / (r1 - r0), 0, 1) * .22, n = 251 + Math.random() * 8 - 4; p[o] = n * (1 - k) + 10 * k; p[o + 1] = n * (1 - k) + 14 * k; p[o + 2] = n * (1 - k) + 24 * k; p[o + 3] = 255; } g.putImageData(d, 0, 0); return s; });
+  if (!calm) lensTurn = (lensTurn + 1) % 9; return LENS[Math.floor(lensTurn / 3)];
+}
+const HAZE = (() => { const s = sheet(256, 256), g = s.getContext('2d'), r = g.createRadialGradient(128, 128, 0, 128, 128, 128); for (let i = 0; i <= 16; i++) r.addColorStop(i / 16, `rgba(255,214,150,${(1 - i / 16) ** 3.2})`); g.fillStyle = r; g.fillRect(0, 0, 256, 256); return s; })();
+
+// --------------------------------------------------------------------- drawing
+const GLOW = sheet(16, 16), SPILL = sheet(4, 4), gl = GLOW.getContext('2d'), sp = SPILL.getContext('2d');
+/** max(0, x) with a rounded corner. Written so a large x cannot overflow to infinity. */
+const softplus = (x) => x > 30 ? x : Math.log(1 + Math.exp(x));
+function camera() {
+  const near = $('close').getAttribute('aria-pressed') === 'true', wide = W / H, up = smooth(S.y / 60);
+  const v = near ? { x: 3, y: 22, tall: Math.max(44, 66 / wide) } : { x: 0, y: 56 + softplus((rim() + lerp(20, 32, up) - 56) / 8) * 8, tall: Math.max(lerp(120, 200, smooth(S.y / 75)), 108 / wide) };
+  film = near && W / H < 2.15 && W / H > 1.2 ? FILMS.near : FILMS.wide;
+  const k = H / v.tall; return { ...v, k, near, X: (x) => W / 2 + (x - v.x) * k, Y: (y) => H / 2 - (y - v.y) * k };
+}
+const put = (v, img, x, y, w, h) => c.drawImage(img, v.X(x), v.Y(y + h), w * v.k, h * v.k);
+function two(v, art, x, y, w, h, fire) { const black = art.burnt ? S.scorch : 0; if (black >= .995) put(v, art.burnt, x, y, w, h); else put(v, art.day, x, y, w, h); if (black > .02 && black < .995) { c.globalAlpha = Math.min(1, S.scorch); put(v, art.burnt, x, y, w, h); c.globalAlpha = 1; } if (fire > .01) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = Math.min(1, fire); put(v, art.fire, x, y, w, h); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; } }
+const bellHalf = (k) => lerp(.27, 1, 1 - (1 - k) ** 2.1);
+const BELL_H = 2.15 * U, BELL_W = 2.3 * U;
+/** One engine bell, painted pixel by pixel: tubes, hoops, the fat exhaust ring and soot. Twice, like everything solid here. */
+const BELL = (() => {
+  const Q = 64, w = Math.ceil(BELL_W * Q), h = Math.ceil(BELL_H * Q), make = (dim) => { const day = sheet(w, h), fire = sheet(w, h), g1 = day.getContext('2d'), g2 = fire.getContext('2d'), a = g1.createImageData(w, h), b = g2.createImageData(w, h);
+    for (let j = 0; j < h; j++) { const k = (j + .5) / h, ring = Math.abs(k - .52) < .055, hoop = Math.abs(((k * 13) % 1) - .5) * 2, R = bellHalf(k) * U + (ring ? .07 * U * Math.sqrt(1 - ((k - .52) / .055) ** 2) : hoop > .72 ? .018 * U : 0), slope = .35 * (1 - k);
+      for (let i = 0; i < w; i++) { const x = (i + .5) / Q - BELL_W / 2, n = x / R; if (Math.abs(n) > 1.03) continue; const nz = Math.sqrt(Math.max(0, 1 - n * n)), th = Math.asin(clamp(n, -1, 1)), edge = clamp((R - Math.abs(x)) * Q + .5, 0, 1); if (!edge) continue;
+        const tubes = ring ? 1 : .93 + .09 * Math.sin(th * 58), rib = ring ? 1.12 - .9 * Math.max(0, (k - .52) / .055) * .4 : hoop > .72 ? 1.22 : hoop > .6 ? .72 : 1, soot = 1 - .42 * smooth((k - .55) * 2.2) * (.6 + .7 * fbm(th * 9 + 4, k * 2)), v = tubes * rib * soot * (.88 + .24 * fbm(th * 5, k * 7)), base = ring ? [.42, .40, .38] : [lerp(.46, .40, k), lerp(.44, .37, k), lerp(.43, .34, k)];
+        const l = Math.max(0, n * .56 + nz * .6 - slope * .3), sp = Math.max(0, n * .45 + nz * .89) ** 26 * .30 * soot, sky = .30 + .08 * n, o = (j * w + i) * 4;
+        a.data[o] = 255 * dim * Math.min(1, base[0] * v * (l * 1.05 + sky * .84) + sp); a.data[o + 1] = 255 * dim * Math.min(1, base[1] * v * (l * .99 + sky * .95) + sp * .97); a.data[o + 2] = 255 * dim * Math.min(1, base[2] * v * (l * .88 + sky * 1.16) + sp * .92); a.data[o + 3] = 255 * edge;
+        const lit = (.35 + .65 * k * k) * (.45 + .6 * (1 - nz) + .25 * nz); b.data[o] = 255 * Math.min(1, (base[0] * v + .10) * lit * 1.5); b.data[o + 1] = 255 * Math.min(1, (base[1] * v + .07) * lit * .78); b.data[o + 2] = 255 * Math.min(1, (base[2] * v + .04) * lit * .28); b.data[o + 3] = 255 * edge; } }
+    g1.putImageData(a, 0, 0); g2.putImageData(b, 0, 0); return { day, fire }; };
+  return { near: make(1), far: make(.5) };
+})();
+/** All five nozzles end at exactly the same height. */
+function drawEngines(v) {
+  const y = rim(), k = v.k, rx = U * k, ry = U * .1 * k;
+  for (const e of ENGINES) { const jet = running(e), x = v.X(e.x), ey = v.Y(y);
+    two(v, e.z < -.1 ? BELL.far : BELL.near, e.x - BELL_W / 2, y, BELL_W, BELL_H, jet * .9);
+    const g = c.createRadialGradient(x, ey, 0, x, ey, rx), hot = (a, b) => Math.round(lerp(a, b, jet)); g.addColorStop(0, `rgb(${hot(10, 255)},${hot(9, 236)},${hot(9, 190)})`); g.addColorStop(.8, `rgb(${hot(20, 255)},${hot(18, 190)},${hot(17, 110)})`); g.addColorStop(1, `rgb(${hot(92, 255)},${hot(86, 170)},${hot(80, 90)})`); c.fillStyle = g; c.beginPath(); c.ellipse(x, ey, rx, ry, 0, 0, 7); c.fill(); }
+}
+function drawArms(v, fire) {
+  let dirt = 1; const tone = (a, w) => `rgb(${Math.round(a[0] * dirt + 120 * w)},${Math.round(a[1] * dirt + 62 * w)},${Math.round(a[2] * dirt + 20 * w)})`;
+  [[31, 1.8], [50, 1.8], [69, 1.6], [87, 1.4]].forEach(([y, h], i) => {
+    const out = S.state === 'lit' ? smooth((S.go - TIME.release + .8 - i * .12) / 1.7) : 0, r = lerp(22 - HALF - .1 - (i > 1 ? -1.7 : 0), 5, out), x0 = 22 - r, yy = REST + y - 5, soiled = dirt = 1 - .6 * S.scorch * Math.exp(-(REST + y - 5 - DECK) / 36), w = fire * Math.exp(-(yy - DECK) / 30), k = v.k, bar = (xa, ya, xb, yb, t, col) => { c.strokeStyle = col; c.lineWidth = Math.max(.6, t * k); c.beginPath(); c.moveTo(v.X(xa), v.Y(ya)); c.lineTo(v.X(xb), v.Y(yb)); c.stroke(); };
+    bar(x0, yy + h, 22.5, yy + h + .3, .32, tone([128, 78, 66], w)); bar(x0, yy, 22.5, yy - .5, .36, tone([104, 64, 55], w)); for (let x = x0, n = 0; x < 22; x += 1.7, n++) { bar(x, yy, x, yy + h, .14, tone([112, 72, 62], w)); bar(x, n % 2 ? yy : yy + h, Math.min(22.5, x + 1.7), n % 2 ? yy + h : yy, .12, tone([98, 64, 56], w)); }
+    c.fillStyle = tone([150, 148, 143], w); c.fillRect(v.X(x0 - .5), v.Y(yy + h + .5), .9 * k, (h + 1) * k); c.strokeStyle = tone([58, 56, 55], w); c.lineWidth = Math.max(.6, .2 * k); c.beginPath(); c.moveTo(v.X(x0 + .3), v.Y(yy)); c.quadraticCurveTo(v.X((x0 + 22) / 2), v.Y(yy - 2.6 - 2 * out), v.X(22.4), v.Y(yy - .5)); c.stroke();
+  });
+}
+function drawClamps(v, fire) {
+  const open = S.state === 'lit' ? smooth((S.go - TIME.release) / .45) : 0, k = v.k;
+  for (const e of [-1, 1]) { c.save(); c.translate(v.X(e * (HOLE + .4)), v.Y(DECK)); c.scale(k * e, -k); const g = c.createLinearGradient(-1, 0, 3, 0), soiled = 1 - .72 * S.scorch, t = (a) => `rgb(${Math.round(a * soiled + 130 * fire)},${Math.round(a * soiled * .96 + 66 * fire)},${Math.round(a * soiled * .9 + 18 * fire)})`; g.addColorStop(0, t(96)); g.addColorStop(.5, t(128)); g.addColorStop(1, t(70)); c.fillStyle = g; c.beginPath(); c.moveTo(-.9, 0); c.lineTo(3, 0); c.lineTo(1.7, 4.2); c.lineTo(1.2, 6.2); c.lineTo(-.3, 6.2); c.lineTo(-.5, 3); c.fill(); c.fillStyle = 'rgba(20,18,17,.45)'; c.beginPath(); c.moveTo(.1, .8); c.lineTo(1.9, .8); c.lineTo(1, 3.7); c.lineTo(.3, 3.7); c.fill(); c.translate(.5, 5.9); c.rotate(-1.05 * open); c.fillStyle = t(112); c.beginPath(); c.moveTo(-3.1, .3); c.lineTo(-2.5, -.4); c.lineTo(.8, -1); c.lineTo(1.1, .8); c.lineTo(-2.9, 1.2); c.fill(); c.restore(); }
+}
+function draw() {
+  const v = camera(), P = power(), fire = clamp(Math.max(atPad(), firelight()), 0, 1.2), ex = S.light * (v.near ? Math.exp(-S.y / 90) : lerp(1, .35, smooth(S.y / 260))), flick = 1 + .07 * (noise(S.t * 19, 1) - .5), lit = clamp(fire * flick, 0, 1), heat = clamp(Math.max(P, firelight() * .9), 0, 1);
+  c.save(); if (!calm) { const j = (P * .17 + .1 * firelight()) * Math.exp(-S.y / 80) * v.k; c.translate((noise(S.t * 31, 3) - .5) * j * 2, (noise(S.t * 33, 9) - .5) * j * 2); }
+  const base = v.Y(0), sh = H * 2.4, rise = sh * .52 * (1 - Math.exp(-Math.max(0, base - H * .92) * .22 / (sh * .52))); c.drawImage(ART.sky, -20, H * .95 + rise - sh, W + 40, sh); c.fillStyle = '#cedbe4'; if (H * .95 + rise < base) c.fillRect(-20, H * .95 + rise - 1, W + 40, base); { const lw = Math.max(W + 40, 300 * v.k); c.drawImage(ART.land, v.X(0) - lw / 2, base - 7 * v.k, lw, 8 * v.k); } c.fillStyle = '#8b8878'; c.fillRect(-20, base, W + 40, H + 900);
+  two(v, ART.tower, 19, DECK, TW, TH, lit * .95); drawArms(v, lit * .8);
+  c.imageSmoothingQuality = 'low'; drawSmog(v, false); drawFilm(v, false);
+  const h = burn(v), fk = SPAN * v.k / BW, putFlame = () => c.drawImage(flame, 0, top0, BW, h - top0, v.X(-SPAN / 2), v.Y(rim()) + top0 * fk, SPAN * v.k, (h - top0) * fk); if (h) putFlame();
+  two(v, ART.pad, PX, -5, PW, PH, lit * .8);
+  drawEngines(v); two(v, ART.rocket, -9, rim(), 18, LONG + 1, heat * lerp(1, .8, smooth(S.y / 60)) * flick); drawVapour(v, lit); drawClamps(v, lit * .8);
+
+  drawFilm(v, true); drawSmog(v, true);
+  // Ice, blurred along its fall.
+  if (S.ice.length) { c.lineCap = 'round'; const warmth = [[], [], [], []]; for (const q of S.ice) warmth[Math.round(clamp(lit * Math.exp(-(q.y - DECK) / 24), 0, 1) * 3)].push(q);
+    warmth.forEach((list, i) => { if (!list.length) return; const l = i / 3; c.strokeStyle = `rgba(${Math.round(lerp(214, 255, l))},${Math.round(lerp(220, 196, l))},${Math.round(lerp(226, 122, l))},.78)`; for (const [from, to, w] of [[0, .15, .19], [.15, 9, .5]]) { c.lineWidth = Math.max(.6, w * v.k); c.beginPath(); for (const q of list) if (q.r >= from && q.r < to) { const x = v.X(q.x), y = v.Y(q.y); c.moveTo(x, y); c.lineTo(x - q.vx * .016 * v.k, y + q.vy * .016 * v.k); } c.stroke(); } }); }
+  c.restore();
+  // The camera: it darkens as the flame gets bright, the flame blooms, and there is always some grain.
+  if (ex > .01) { c.globalCompositeOperation = 'multiply'; const q = Math.round(255 * (1 - .1 * ex)); c.fillStyle = `rgb(${q},${Math.round(q * .985)},${Math.round(q * .97)})`; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'source-over'; }
+  let haze = []; if (h) { const bare = smooth((rim() - DECK - 1) / 7), g = (calm ? .5 : 1) * (S.state === 'lit' ? ramp(S.go, 3.4, 4.8) : 1); c.globalCompositeOperation = 'lighter'; c.globalAlpha = .5 * P * Math.min(1, g); c.save(); c.beginPath(); c.rect(0, 0, W, v.Y(DECK)); c.clip(); putFlame(); c.restore(); haze = [[16, .5], [40, .34], [100, v.near ? .24 : .12]].map(([z, a]) => [z * v.k * (.6 + .4 * bare), a * P * g * lerp(.25, 1, bare)]); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; }
+  // Anything brighter than the film can hold spills light over its surroundings.
+  { const w = Math.max(16, Math.round(W / 5)), h2 = Math.max(16, Math.round(H / 5)); if (GLOW.width !== w || GLOW.height !== h2) { GLOW.width = w; GLOW.height = h2; SPILL.width = Math.ceil(w / 5); SPILL.height = Math.ceil(h2 / 5); }
+    gl.globalCompositeOperation = 'copy'; gl.drawImage(canvas, 0, 0, w, h2); gl.globalCompositeOperation = 'color-burn'; gl.fillStyle = 'rgb(38,40,44)'; gl.fillRect(0, 0, w, h2); sp.globalCompositeOperation = 'copy'; sp.drawImage(GLOW, 0, 0, SPILL.width, SPILL.height);
+    const fine = Math.round(255 * (v.near ? .16 : .26)); gl.globalCompositeOperation = 'multiply'; gl.fillStyle = `rgb(${fine},${fine},${fine})`; gl.fillRect(0, 0, w, h2); gl.globalCompositeOperation = 'screen'; gl.globalAlpha = v.near ? .26 : .4; gl.drawImage(SPILL, 0, 0, w, h2); gl.globalCompositeOperation = 'lighter'; for (const [z, a] of haze) { const r = z * w / W; gl.globalAlpha = Math.min(1, a * (v.near ? 1.9 : 1.35)); gl.drawImage(HAZE, v.X(0) * w / W - r, v.Y(rim() - 8) * h2 / H - r * 1.15, r * 2, r * 2.3); } gl.globalAlpha = 1; gl.globalCompositeOperation = 'screen';
+    const gap = rim() - DECK, burst = P * smooth((gap - 3) / 9) * Math.exp(-(Math.max(0, gap - 16) / 34)) * (v.near ? .36 : .13) * (calm ? .5 : 1); if (burst > .01) { gl.fillStyle = `rgba(255,240,216,${burst})`; gl.fillRect(0, 0, w, h2); } c.globalCompositeOperation = 'screen'; c.drawImage(GLOW, 0, 0, W, H); c.globalCompositeOperation = 'source-over'; }
+  c.globalCompositeOperation = 'multiply'; c.drawImage(lens(), 0, 0, W, H); c.globalCompositeOperation = 'source-over';
+}
+
+// -------------------------------------------------------------------- controls
+let shown = '';
+function readout() {
+  const t = S.go, b = $('engine'), held = S.state === 'lit' && !freed();
+  b.textContent = held ? 'Shut down' : S.state === 'lit' ? 'Flying' : S.state === 'stopped' ? 'Try again' : 'Launch'; b.setAttribute('aria-pressed', S.state === 'lit'); b.setAttribute('aria-disabled', freed());
+  const text = S.state === 'idle' ? 'Ready. The white wisps are cold air falling off the freezing tanks.' : S.state === 'stopped' ? 'Shut down safely. The clamps never let go.'
+    : t < .3 ? 'Water first. It floods the trench and the deck, to protect the pad from the heat and the noise.' : t < 1.7 ? 'Ignition: the middle engine first, then opposite pairs. A dirty fireball at first.' : t < 4.4 ? 'Black smoke, until the trench under the pad pulls the flame down and away.'
+    : held ? 'Clamps still holding while the engines settle. Ice shakes off the tanks.' : S.y < 14 ? 'Clamps open. It rises slowly: most of its push only cancels its own weight.' : S.y < 95 ? 'The flame is out in the open now and hits the pad.' : S.go < 17 ? 'Tower cleared. Water on the pad boils off and rolls out as steam.' : 'The pad is burnt black and hangs in dirty haze. The wind clears it slowly.';
+  if (text !== shown) $('msg').textContent = shown = text;
+  const best = Math.max(FILMS.wide.got, FILMS.near.got), late = film.how === 'none' || (S.state === 'lit' && t > 2.5 && best < 1); if (late && $('nofilm').hidden) { $('nofilm').hidden = false; $('nofilm').textContent = 'The smoke and fire film cannot play in this window. Download the file and open it in Chrome or Safari. Details: ' + filmReport(); } else if (!late && !$('nofilm').hidden && best > 0) $('nofilm').hidden = true;
+}
+const flip = (id) => $(id).setAttribute('aria-pressed', $(id).getAttribute('aria-pressed') !== 'true');
+function reset() { Object.assign(S, { state: 'idle', go: 0, off: 99, jet0: 0, y: 0, v: 0, light: 0, ice: [], wet: 0, scorch: 0, cut: 0, smog: 0 }); }
+const ACTIONS = {
+  engine() { if (freed()) return; if (S.state === 'lit') { S.jet0 = power(); S.cut = S.go; S.state = 'stopped'; S.off = 0; } else { reset(); S.state = 'lit'; S.go = -TIME.water; } },
+  reset, close: () => flip('close'), slow: () => flip('slow'),
+};
+for (const id in ACTIONS) $(id).onclick = ACTIONS[id];
+const KEYS = { ' ': 'engine', r: 'reset', c: 'close', m: 'slow' };
+addEventListener('keydown', (e) => { const id = KEYS[e.key.toLowerCase()]; if (!id || e.repeat || e.metaKey || e.ctrlKey || (e.key === ' ' && e.target.tagName === 'BUTTON')) return; e.preventDefault(); ACTIONS[id](); });
+// How many screen dots per point. Slow pictures lower it, a long smooth stretch raises it once.
+const SHARP = [1, 1.25, 1.5, 2]; let level = 2, lagged = 0, smoothRun = 0, tried = false, pace = 16.7;
+function watchPace(ms) {
+  if (ms > 250) return;      // the tab was in the background
+  pace += (ms - pace) * .06; lagged = pace > 21 ? lagged + 1 : 0; smoothRun = pace < 18 ? smoothRun + 1 : 0;
+  if (lagged > 45 && level > 0) { level--; lagged = 0; tried = true; } else if (smoothRun > 240 && !tried && level < 3 && (devicePixelRatio || 1) > SHARP[level]) { level++; smoothRun = 0; }
+}
+function syncSize() {
+  const r = canvas.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, SHARP[level]); if (!r.width) return;
+  W = r.width; H = r.height; const w = Math.round(W * d), h = Math.round(H * d);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } c.setTransform(d, 0, 0, d, 0, 0);
+}
+let last = performance.now(), shots = 0;
+function loop(now) { syncSize(); const dt = clamp((now - last) / 1000, 0, .05) * ($('slow').getAttribute('aria-pressed') === 'true' ? .25 : 1); if (W) { step(dt); camera(); syncFilm($('slow').getAttribute('aria-pressed') === 'true' ? .25 : 1); draw(); readout(); } watchPace(now - last); last = now; requestAnimationFrame(loop); if (++shots % 30 === 0) $('speed').textContent = `${Math.round(1000 / pace)} pictures a second, sharpness ${Math.min(devicePixelRatio || 1, SHARP[level])}`; }
+requestAnimationFrame(loop);
+</script>
+</html>

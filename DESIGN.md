@@ -441,7 +441,11 @@ Open `tools/effects-prototype.html` to see the approved effects, and
 parachute, `tools/effects-engines.html` for engine start, run and shutdown,
 `tools/effects-clusters.html` for several engines together, and
 `tools/effects-more-engines.html` for methalox, solid, landing, nuclear, ion,
-aerospike and hydrolox space engines.
+aerospike and hydrolox space engines. `tools/effects-launch.html` is the launch from
+the pad, and `tools/effects-launch-sizes.html` shows it resized for three very
+different rockets. Those two are 15 MB each because a film is inside: open them in a
+browser, but read `tools/launch-film/launch.template.html` and
+`launch-sizes.template.html` instead.
 Where these files and the prototype differ, the newer files win. They are references for the look,
 separate from the game, and their sizes and curves are shaped by hand. Do not
 copy their physics.
@@ -497,6 +501,8 @@ copy their physics.
 | Hydrolox start and stop | Sparks, white vapour, dull red flame, fireball, then it snaps clear with a white disc below. Stopping: the disc climbs, a messy yellow flame for about 1 s, then vapour. The bell stays frosted. |
 | Space engine start and stop | Cold mist, green igniter flash, orange burst, then the umbrella. The bell glows red from the rim up after about 3 s and cools slowly. Its ribs are always drawn, hot or cold. |
 | Several engines | Separate flames at the nozzles that run together lower down; side boosters stay separate near the ground. High up, one umbrella with brighter seams where plumes meet and, with three or more engines, a faint glow curling back up around them. Engines light in turn: middle first, then opposite pairs; side boosters before the core. A dead engine leaves a gap near the ground and the others fill it high up. |
+| Launch from the pad | Follows Apollo 11 pad footage. Water jets first, then a dirty fireball, black smoke that the wind tears apart, white steam where the flame meets the water, clamps, falling ice, near white-out in the pad camera. See "The launch film" below. |
+| Pad after a launch | Burnt black, worst around the hole and in the trench, under low dirty haze that clears over a minute or two. Soot is a second painting faded in, not a simulation. |
 | Flameout | Sputters, collapses, vents a little vapour. |
 | Explosion in air | Rising fireball, lingering smoke, pressure ring, debris slowed by drag. |
 | Explosion in space | Short flash, evenly expanding vapour sphere, debris in straight lines, no smoke. |
@@ -508,13 +514,48 @@ copy their physics.
 Fuel colours are recognisable families, not exact: real plume colour depends on
 the exact exhaust mix.
 
+### The launch film
+
+The fire, smoke, steam and water at launch were simulated once in 3D and saved as a
+film. The game only plays it, so nothing is simulated on the player's machine. It
+plays in two layers, behind the rocket and in front of it. The rocket, engine flame,
+glow, ice and haze are drawn live, so any design fits between the layers.
+`tools/launch-film/README.md` explains how it was made and how to make another.
+
+- **One film per fuel, resized for each rocket.** Kerosene is done. Hydrogen and solid
+  come next. A rocket with mixed fuels uses the film of the fuel that gives most thrust.
+- **Size** in real metres per film metre is `(liftoff thrust / 34000 kN) ^ 0.4`. Big
+  smoky fires grow with their power to the 2/5. The pad, tower, arms and clamps use the
+  same scale.
+- **Speed:** true scale would be `1 / sqrt(size)`, but that is over too soon on a small
+  rocket. The approved pace is that number to the power 0.36.
+- **After lift-off the film follows the height**, not only the clock, so the flame leaves
+  the pad when this rocket does. It may run between 0.45 and 1.12 of its normal pace.
+- **Engines ease up to full power over the first 6 seconds** after the clamps open, or
+  small rockets leap off the pad and look wrong. In the game this must be a real
+  throttle in the flight model, never a visual trick: it costs under 10 m/s. Solid
+  boosters cannot throttle, so they do leap.
+- **The camera never slides sideways** during the climb. A slide reads as the rocket
+  swerving.
+- **Never fail silently.** Strict pages block embedded video, so the page decodes the
+  film itself (WebCodecs) and falls back to a video element. If both fail it says so.
+- **Ship only the far camera's film** in the game: about 5 MB instead of 11.
+- **Keep it cheap.** Draw only the part of the film that has something in it, work out
+  only the flame rows on screen, mix haze at a third of the sharpness, and let
+  sharpness follow the machine.
+
+Not solved yet: a wide rocket's outer flames land on the deck beside the hole, so wide
+rockets need a wider one; shutting down on the pad makes smoke and water vanish in 2 s;
+every launch has the same smoke shape. Not tested on a phone or in Safari.
+
 **Still to design, with the slice that needs it.**
 
 - Slice 2 or 3: steering thruster puffs.
 - Moon missions: landing dust that flies in straight lines and drops at once.
-- Polish: ignition flash, pad steam and clamps, vapour cone near the speed of
-  sound, clouds passing, fairings and side boosters, touchdown, sun glint and
-  night side, sound that thins out with the air.
+- With the launch: a hydrogen film and a solid booster film.
+- Polish: ignition flash, vapour cone near the speed of sound, clouds passing,
+  fairings and side boosters, touchdown, sun glint and night side, sound that thins
+  out with the air.
 
 Effects still come after the builder. This section fixes the look, not the order.
 

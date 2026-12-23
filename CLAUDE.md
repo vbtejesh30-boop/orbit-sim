@@ -83,6 +83,9 @@ catches it.
   The approved look of every plume, explosion and reentry glow is in
   the `tools/effects-*.html` files, with the rules in `DESIGN.md` section 10. Match
   the look, but take pressure, heat and nozzle width from the game.
+- **The launch is a film, not a simulation.** `tools/effects-launch*.html` are 15 MB
+  each: never read them whole. Read the templates in `tools/launch-film/` and "The
+  launch film" in `DESIGN.md` section 10.
 - **Privacy.** No accounts, no login, no chat, no location, no ad SDKs, no
   third-party analytics. Progress saves locally. Aggregate counters only, with
   no personal identifiers.

@@ -1,0 +1,3 @@
+# The launch films are inside these pages: do not show or compare them as text
+tools/effects-launch.html -diff linguist-generated=true
+tools/effects-launch-sizes.html -diff linguist-generated=true

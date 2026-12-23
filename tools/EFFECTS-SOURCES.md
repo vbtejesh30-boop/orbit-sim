@@ -1,7 +1,8 @@
 # Which engine each exhaust is based on
 
-The effects were drawn by hand after studying recordings of real engines. No footage
-is stored in this repository or used in the game.
+The effects were drawn by hand after studying recordings of real engines, except the
+launch, which is a 3D gas simulation made for this game. No footage is stored in this
+repository or used in the game.
 
 | Our engine | Based on | Taken from it | Still a guess |
 |---|---|---|---|
@@ -15,6 +16,7 @@ is stored in this repository or used in the game.
 | Nuclear | NERVA | Hydrogen burning salmon-orange near the ground | Start and shutdown. Bright white in space is a style choice |
 | Ion | Rocket Lab Hall thruster | Bright dot in the middle, wide glowing ring, soft fading beam | Start and stop |
 | Aerospike | Environmental Aeroscience aerospike, a **solid** motor | Dark spike, bright lines pinching to a point, straight column with darker ovals, start and stop | Colour for liquid fuel, and everything above ground level |
+| Launch from the pad | Saturn V (Apollo 11, pad camera E-8) | Order and timing, fireball colours, black smoke, ice, glare, burnt pad under low haze with small fires | Water jets, black smoke lasting longer than real on purpose, everything on rockets of other sizes |
 | Several engines together | none | | How the plumes merge and the lighting order |
 
 The parachute follows a wind-tunnel test of a disc-gap-band parachute. Reentry and the
